@@ -1,0 +1,790 @@
+-- ============================================================================
+-- DIMENSION: {{ dim_name }}
+-- Business Key: {{ business_key }} (BK phải là ID nghiệp vụ, không dùng timestamp)
+-- SCD2: unique_where theo NK hiện hành (composite NK được hỗ trợ qua business_keys)
+-- SCD Type: {{ scd_type }}
+-- Source: {{ source_tables | join(', ') }}
+-- Production: SCD2 mặc định = staging snapshot (current_state) → incremental so hash_diff nghiệp vụ với dim is_current (close + open). Tùy chọn use_event_stream_scd2: lead() trên event buffer. SCD6: net batch + event staging. Fan-in: stg_*_buf.
+{% if role_playing_roles %}-- Role-Playing: {% for rp in role_playing_roles %}{{ rp.role }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+{% if audit_columns %}-- Audit Columns: load_timestamp, source_system{% endif %}
+-- ============================================================================
+{% set q = q | default('"') %}
+{% set db_type = db_type | default('postgres') %}
+{% set sk_strategy = surrogate_key_strategy | default('hash') | lower | trim %}
+{# MySQL: sequence/identity not supported; fall back to hash #}
+{% if db_type == 'mysql' and sk_strategy in ['sequence', 'identity'] %}
+  {% set sk_strategy = 'hash' %}
+{% endif %}
+{% set ts_type = 'datetime' if db_type == 'mysql' else 'timestamp' %}
+{% set int_type = 'signed' if db_type == 'mysql' else 'bigint' %}
+{% set str_type = 'char' if db_type == 'mysql' else 'varchar' %}
+{% set hash_text_cast = 'char(512)' if db_type == 'mysql' else 'text' %}
+{% if sk_strategy in ['sequence', 'identity'] %}
+  {% set sk_sql_type = int_type %}
+{% elif sk_strategy == 'uuid' %}
+  {% set sk_sql_type = 'char(36)' if db_type == 'mysql' else 'uuid' %}
+{% else %}
+  {% set sk_sql_type = str_type %}
+{% endif %}
+{% set nl = '' if db_type == 'mysql' else ' nulls last' %}
+{% set scd0_columns = scd0_columns | default([]) %}
+{% set scd3_columns = scd3_columns | default([]) %}
+{% set audit_columns = audit_columns | default(false) %}
+{% set scd_type_num = scd_type | int %}
+{% set _bk_cols = business_keys | default([]) %}
+{% if _bk_cols | length == 0 and business_key %}
+{% set _bk_cols = [business_key] %}
+{% endif %}
+{% set use_pg_window_scd2 = use_pg_window_scd2 | default(false) %}
+{% raw %}{% set runtime_disable_incremental = var('dimfact_runtime_disable_incremental', false) %}{% endraw %}
+{% set materialization = materialization | default('table') %}
+{# Kimball SCD2/6: luôn chạy incremental merge (guard full_refresh_scd2_guard) để tránh mở rộng dữ liệu sai. #}
+{% set use_incremental = true %}
+{# Avoid concat_ws('||', ) — PostgreSQL requires at least one value arg; use else when empty/falsy #}
+{% set _hash_attrs_valid = (hash_attributes | default([])) | reject('equalto', '') | reject('equalto', none) | list %}
+
+{# ============================================================================ #}
+{# CONFIG BLOCK                                                                  #}
+{# ============================================================================ #}
+{% if scd_type_num in [2, 6] %}
+{% if use_incremental %}
+{{ '{{' }} config(
+{% if use_pg_window_scd2 %}
+    materialized='table',
+    pre_hook=[
+{% if db_type != 'mysql' and sk_strategy == 'uuid' %}
+        "create extension if not exists pgcrypto"{% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %},{% endif %}
+{% endif %}
+{% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %}
+        "create sequence if not exists {{ '{{' }} this.schema {{ '}}' }}.seq_sk_{{ '{{' }} this.identifier | replace('dim_', '') {{ '}}' }}"
+{% endif %}
+    ],
+{% else %}
+    materialized='incremental',
+    unique_key='sk_{{ entity_name }}',
+    {# delete+insert: tương thích PG <15 (không MERGE). PG15+ có thể chuyển merge/append tối ưu qua biến project sau. #}
+    incremental_strategy='delete+insert',
+    pre_hook=[
+        "{{ '{{' }} dimfact_utils.full_refresh_scd2_guard() {{ '}}' }}"
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %},
+        "create extension if not exists pgcrypto"
+        {% endif %}
+        {% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %},
+        "create sequence if not exists {{ '{{' }} this.schema {{ '}}' }}.seq_sk_{{ '{{' }} this.identifier | replace('dim_', '') {{ '}}' }}"
+        {% endif %}
+    ],
+{% endif %}
+    post_hook=[
+        {% if db_type != 'mysql' %}
+        "create index if not exists ix_{{ entity_name }}_nk_current on " ~ this ~ ' ({% for bk in _bk_cols %}\"{{ bk }}_nk\"{% if not loop.last %}, {% endif %}{% endfor %}, is_current) where is_current = true',
+        {% endif %}
+        "insert into {{ '{{' }} this {{ '}}' }} (\"sk_{{ entity_name }}\"{% for bk in _bk_cols %}, \"{{ bk }}_nk\"{% endfor %}, \"is_current\"{% if 'is_deleted' in attributes %}, \"is_deleted\"{% endif %}) select {% if sk_strategy in ['sequence', 'identity'] %}cast(-1 as bigint){% elif sk_strategy == 'uuid' %}cast('00000000-0000-0000-0000-000000000000' as uuid){% else %}cast('ffffffffffffffffffffffffffffffff' as varchar){% endif %}{% for bk in _bk_cols %}, '-1'{% endfor %}, true{% if 'is_deleted' in attributes %}, false{% endif %} where not exists (select 1 from {{ '{{' }} this {{ '}}' }} where {% for bk in _bk_cols %}cast(\"{{ bk }}_nk\" as text) = '-1'{% if not loop.last %} and {% endif %}{% endfor %})"
+    ]
+) {{ '}}' }}
+{% else %}
+{{ '{{' }} config(
+    materialized='{{ materialization }}',
+    pre_hook=[
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %}
+        "create extension if not exists pgcrypto"
+        {% endif %}
+        {% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %}
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %},{% endif %}
+        "create sequence if not exists {{ '{{' }} this.schema {{ '}}' }}.seq_sk_{{ '{{' }} this.identifier | replace('dim_', '') {{ '}}' }}"
+        {% endif %}
+    ],
+    post_hook=[
+        {% if db_type != 'mysql' %}
+        "create index if not exists ix_{{ entity_name }}_nk_current on " ~ this ~ ' ({% for bk in _bk_cols %}\"{{ bk }}_nk\"{% if not loop.last %}, {% endif %}{% endfor %}, is_current) where is_current = true',
+        {% endif %}
+        "insert into {{ '{{' }} this {{ '}}' }} (\"sk_{{ entity_name }}\"{% for bk in _bk_cols %}, \"{{ bk }}_nk\"{% endfor %}, \"is_current\"{% if 'is_deleted' in attributes %}, \"is_deleted\"{% endif %}) select {% if sk_strategy in ['sequence', 'identity'] %}cast(-1 as bigint){% elif sk_strategy == 'uuid' %}cast('00000000-0000-0000-0000-000000000000' as uuid){% else %}cast('ffffffffffffffffffffffffffffffff' as varchar){% endif %}{% for bk in _bk_cols %}, '-1'{% endfor %}, true{% if 'is_deleted' in attributes %}, false{% endif %} where not exists (select 1 from {{ '{{' }} this {{ '}}' }} where {% for bk in _bk_cols %}cast(\"{{ bk }}_nk\" as text) = '-1'{% if not loop.last %} and {% endif %}{% endfor %})"
+    ]
+) {{ '}}' }}
+{% endif %}
+{% elif scd_type_num == 3 %}
+{{ '{{' }} config(
+    materialized='{{ materialization }}',
+    pre_hook=[
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %}
+        "create extension if not exists pgcrypto"
+        {% endif %}
+        {% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %}
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %},{% endif %}
+        "create sequence if not exists {{ '{{' }} this.schema {{ '}}' }}.seq_sk_{{ '{{' }} this.identifier | replace('dim_', '') {{ '}}' }}"
+        {% endif %}
+    ]
+) {{ '}}' }}
+{% else %}
+{{ '{{' }} config(
+    materialized='{{ materialization }}',
+    pre_hook=[
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %}
+        "create extension if not exists pgcrypto"
+        {% endif %}
+        {% if db_type != 'mysql' and sk_strategy in ['sequence', 'identity'] %}
+        {% if db_type != 'mysql' and sk_strategy == 'uuid' %},{% endif %}
+        "create sequence if not exists {{ '{{' }} this.schema {{ '}}' }}.seq_sk_{{ '{{' }} this.identifier | replace('dim_', '') {{ '}}' }}"
+        {% endif %}
+    ]
+) {{ '}}' }}
+{% endif %}
+
+{# ============================================================================ #}
+{# SOURCE CTE — full staging buffer (không dedup theo BK ở staging)            #}
+{# Net-effect cho SCD2 trong batch: DISTINCT ON / ROW_NUMBER ở CTE staged.     #}
+{# Kimchinam: PG SCD2 (1 nguồn) = window timeline; MySQL / fan-in / SCD6 = CTE + union. #}
+{# ============================================================================ #}
+{% if use_pg_window_scd2 %}
+with staged as (
+    select
+        {{ q }}{{ business_key }}{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+{% if attr != 'event_type' %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+        cast({{ q }}cdc_updated_at{{ q }} as {{ ts_type }}) as _scd2_evt_ts,
+        {% if has_event_type_column %}
+        {{ q }}event_type{{ q }} as _scd2_evt_type
+        {% else %}
+        case
+            when coalesce({{ q }}is_deleted{{ q }}, false) then 'DELETE'
+            when {{ q }}cdc_updated_at{{ q }} is not null then 'UPDATE'
+            else 'INSERT'
+        end as _scd2_evt_type
+        {% endif %}{% if cdc_order_file_src | default('') %},
+        {{ q }}{{ cdc_order_file_src }}{{ q }} as _scd2_cdc_file{% endif %}{% if cdc_order_pos_src | default('') %},
+        {{ q }}{{ cdc_order_pos_src }}{{ q }} as _scd2_cdc_pos{% endif %}
+    from {% raw %}{{ source('staging', '{% endraw %}{% if primary_staging_source_table %}{{ primary_staging_source_table }}{% else %}{{ source_ref_map.get(source_tables[0], 'stg_' ~ source_tables[0]) }}{% endif %}{% raw %}') }}{% endraw %} {{ source_tables[0] }}
+    where {{ q }}cdc_updated_at{{ q }} is not null
+      and ({% if has_event_type_column %}{{ q }}event_type{{ q }} in ('INSERT', 'UPDATE', 'DELETE'){% else %}true{% endif %})
+),
+ordered as (
+    select
+        s.*,
+        lead(s._scd2_evt_ts) over (
+            partition by s.{{ q }}{{ business_key }}_nk{{ q }}
+            order by
+{% if cdc_order_file_src | default('') and cdc_order_pos_src | default('') %}
+                s._scd2_cdc_file asc{{ nl }}, s._scd2_cdc_pos asc{{ nl }}, s._scd2_evt_ts asc{{ nl }}
+{% else %}
+                s._scd2_evt_ts asc{{ nl }}
+{% endif %}
+        ) as _scd2_next_ts
+    from staged s
+),
+final as (
+    select
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% elif sk_strategy == 'uuid' %}
+        gen_random_uuid() as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'o.{{ q }}{{ business_key }}_nk{{ q }}', 'cast(o._scd2_evt_ts as text)'{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% endif %}
+        o.{{ q }}{{ business_key }}_nk{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+{% if attr != 'event_type' %}
+        o.{{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+        o._scd2_evt_ts as effective_date,
+        coalesce(o._scd2_next_ts, cast('9999-12-31' as {{ ts_type }})) as expiry_date,
+        (o._scd2_next_ts is null) as is_current,
+        md5(concat_ws('||',
+            upper(trim(coalesce(cast(o.{{ q }}{{ business_key }}_nk{{ q }} as text), ''))),
+            upper(trim(coalesce(cast(o._scd2_evt_ts as text), '')))
+        )) as hash_diff
+{% if audit_columns %}
+        ,
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system
+{% endif %}
+        ,
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from ordered o
+    where upper(trim(o._scd2_evt_type)) in ('INSERT', 'UPDATE')
+)
+select * from final
+
+{% else %}
+{% if source_tables | length == 1 %}
+with source as (
+    {% if column_selections and column_selections | length > 0 %}
+    select
+        {% for out_name, tbl, src_col in column_selections %}{{ tbl }}.{{ q }}{{ src_col }}{{ q }} as {{ q }}{{ out_name }}{{ q }}{% if not loop.last %},{% endif %}
+        {% endfor %}
+        from {% if use_ref_for_staging | default(false) %}{% raw %}{{ ref('{% endraw %}{{ staging_ref_model_name }}{% raw %}') }}{% endraw %}{% else %}{% raw %}{{ source('staging', '{% endraw %}{% if primary_staging_source_table %}{{ primary_staging_source_table }}{% else %}{{ source_ref_map.get(source_tables[0], 'stg_' ~ source_tables[0]) }}{% endif %}{% raw %}') }}{% endraw %}{% endif %} {{ source_tables[0] }}
+    {% else %}
+        select * from {% if use_ref_for_staging | default(false) %}{%- raw %} {{ ref('{% endraw %}{{ staging_ref_model_name }}{% raw %}') }}{% endraw %}{% else %}{%- raw %} {{ source('staging', '{% endraw %}{% if primary_staging_source_table %}{{ primary_staging_source_table }}{% else %}{{ source_ref_map.get(source_tables[0], 'stg_' ~ source_tables[0]) }}{% endif %}{% raw %}') }}{% endraw %}{% endif %} {{ source_tables[0] }}
+    {% endif %}
+),
+
+{% else %}
+with
+{% for table in source_tables %}
+stg_{{ table }}_buf as (
+    select *
+    from {% if use_ref_for_staging | default(false) %}{% raw %}{{ ref('{% endraw %}{{ source_ref_map.get(table, 'stg_' ~ table) }}{% raw %}') }}{% endraw %}{% else %}{% raw %}{{ source('staging', '{% endraw %}{{ source_ref_map.get(table, 'stg_' ~ table) }}{% raw %}') }}{% endraw %}{% endif %} {{ table }}
+){% if not loop.last %},{% endif %}
+{% endfor %}
+,
+{% if (dim_fanin_mode | default('join')) == 'union' and union_fanin_branches is defined and union_fanin_branches | length > 0 and union_fanin_branches[0].select_parts | length > 0 %}
+{# Kimchinam v7: unified event stream — per-table rows, aligned columns (UNION ALL). #}
+source as (
+{% for br in union_fanin_branches %}
+{% if not loop.first %}
+    union all
+{% endif %}
+    select
+        {% for part in br.select_parts %}{{ part }}{% if not loop.last %},
+        {% endif %}{% endfor %}
+    from stg_{{ br.table }}_buf {{ br.table }}
+{% endfor %}
+),
+{% else %}
+source as (
+    {% if column_selections and column_selections | length > 0 %}
+    select
+        {% for out_name, tbl, src_col in column_selections %}{{ tbl }}.{{ q }}{{ src_col }}{{ q }} as {{ q }}{{ out_name }}{{ q }}{% if not loop.last %},{% endif %}
+        {% endfor %}
+    from stg_{{ source_tables[0] }}_buf {{ source_tables[0] }}
+    {% for table in source_tables[1:] %}
+    {% set jtype = join_type_map.get(table, 'left') if join_type_map is defined else 'left' %}{{ jtype }} join stg_{{ table }}_buf {{ table }}
+    {% set join_row = (join_conditions | selectattr('right_table', 'equalto', table) | first) if join_conditions else none %}{% if join_row and join_row.conditions %}on {% for cond in join_row.conditions %}{% if cond.type == 'column' %}{{ join_row.left_table }}.{{ q }}{{ cond.left_column }}{{ q }} = {{ join_row.right_table }}.{{ q }}{{ cond.right_column }}{{ q }}{% elif cond.type == 'constant' %}{{ cond.table }}.{{ q }}{{ cond.column }}{{ q }} = '{{ cond.value | replace("'", "''") }}'{% endif %}{% if not loop.last %} and {% endif %}{% endfor %}{% elif join_columns %}on {{ join_columns | map('format_join', source_tables[0], table) | join(' and ') }}{% else %}on 1=0{% endif %}
+    {% endfor %}
+    {% else %}
+    select * from stg_{{ source_tables[0] }}_buf {{ source_tables[0] }}
+    {% for table in source_tables[1:] %}
+    {% set jtype = join_type_map.get(table, 'left') if join_type_map is defined else 'left' %}{{ jtype }} join stg_{{ table }}_buf {{ table }}
+    {% set join_row = (join_conditions | selectattr('right_table', 'equalto', table) | first) if join_conditions else none %}{% if join_row and join_row.conditions %}on {% for cond in join_row.conditions %}{% if cond.type == 'column' %}{{ join_row.left_table }}.{{ q }}{{ cond.left_column }}{{ q }} = {{ join_row.right_table }}.{{ q }}{{ cond.right_column }}{{ q }}{% elif cond.type == 'constant' %}{{ cond.table }}.{{ q }}{{ cond.column }}{{ q }} = '{{ cond.value | replace("'", "''") }}'{% endif %}{% if not loop.last %} and {% endif %}{% endfor %}{% elif join_columns %}on {{ join_columns | map('format_join', source_tables[0], table) | join(' and ') }}{% else %}on 1=0{% endif %}
+    {% endfor %}
+    {% endif %}
+),
+{% endif %}
+
+{% endif %}
+
+{# ============================================================================ #}
+{# SCD TYPE 2 or TYPE 6 (Hybrid 1+2+3) — incremental merge                     #}
+{# ============================================================================ #}
+{% if scd_type_num in [2, 6] %}
+{% set _eff_ts_cands = effective_ts_candidates | default([]) %}
+{% if scd_type_num == 2 %}
+{# SCD2 + staging snapshot: không lọc cdc_updated_at; hash_diff chỉ từ cột nghiệp vụ (hash_attributes). #}
+staging as (
+    select
+{% for bk in _bk_cols %}
+        {{ q }}{{ bk }}{{ q }} as {{ q }}{{ bk }}_nk{{ q }},
+{% endfor %}
+{% for attr in attributes %}
+{% if attr != 'event_type' %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+{# _effective_ts: chỉ cột nghiệp vụ/CDC — không now()/current_timestamp (re-run ổn định, tránh SK/version giả). #}
+{% if _eff_ts_cands | length > 0 %}
+        coalesce({% for c in _eff_ts_cands %}cast({{ q }}{{ c }}{{ q }} as {{ ts_type }}){% if not loop.last %}, {% endif %}{% endfor %}) as _effective_ts,
+{% elif change_timestamp_column or change_timestamp_fallback %}
+        coalesce(
+{%- if change_timestamp_column %}cast({{ q }}{{ change_timestamp_column }}{{ q }} as {{ ts_type }}){% endif -%}
+{%- if change_timestamp_column and change_timestamp_fallback %}, {% endif -%}
+{%- if change_timestamp_fallback %}cast({{ q }}{{ change_timestamp_fallback }}{{ q }} as {{ ts_type }}){% endif -%}
+        ) as _effective_ts,
+{% else %}
+        cast(null as {{ ts_type }}) as _effective_ts,
+{% endif %}
+        md5(concat_ws('||',
+{% if _hash_attrs_valid | length > 0 %}
+{% for h in _hash_attrs_valid %}
+            upper(trim(coalesce(cast({{ q }}{{ h }}{{ q }} as {{ hash_text_cast }}), ''))){% if not loop.last %},
+            {% endif %}
+{% endfor %}
+{% else %}
+            upper(trim(coalesce(cast({{ q }}{{ _bk_cols[0] }}{{ q }} as {{ hash_text_cast }}), '')))
+{% endif %}
+        )) as hash_diff
+    from source
+),
+{% elif scd_type_num == 6 %}
+staging as (
+    select
+        {{ q }}{{ business_key }}{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+{% if attr != 'event_type' %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+        cast({{ q }}cdc_updated_at{{ q }} as {{ ts_type }}) as _effective_ts,
+        {% if has_event_type_column %}
+        {{ q }}event_type{{ q }} as event_type
+        {% else %}
+        case
+            when coalesce({{ q }}is_deleted{{ q }}, false) then 'DELETE'
+            when {{ q }}cdc_updated_at{{ q }} is not null then 'UPDATE'
+            else 'INSERT'
+        end as event_type
+        {% endif %}{% if cdc_order_file_src | default('') %},
+        {{ q }}{{ cdc_order_file_src }}{{ q }} as _cdc_ord_file{% endif %}{% if cdc_order_pos_src | default('') %},
+        {{ q }}{{ cdc_order_pos_src }}{{ q }} as _cdc_ord_pos{% endif %}
+    from source
+    where {% if has_event_type_column %}{{ q }}event_type{{ q }} in ('INSERT', 'UPDATE', 'DELETE'){% else %}true{% endif %}
+      and {{ q }}cdc_updated_at{{ q }} is not null
+),
+staged as (
+    select *
+    from (
+        select
+            s.*,
+            row_number() over (
+                partition by s.{{ q }}{{ business_key }}_nk{{ q }}
+                order by
+                    {% if cdc_order_file_src | default('') and cdc_order_pos_src | default('') %}
+                    s._cdc_ord_file desc{{ nl }}, s._cdc_ord_pos desc{{ nl }}, s._effective_ts desc{{ nl }}
+                    {% else %}
+                    s._effective_ts desc{{ nl }}
+                    {% endif %}
+            ) as _rn
+        from staging s
+    ) x
+    where _rn = 1
+),
+{% endif %}
+{% if scd_type_num == 2 %}
+{# --- SCD2 snapshot: đóng bản ghi is_current khi hash_diff staging <> dim. --- #}
+rows_to_close as (
+    {% raw %}{% if is_incremental() and not runtime_disable_incremental %}{% endraw %}
+    select
+        cast(d.{{ q }}sk_{{ entity_name }}{{ q }} as {{ sk_sql_type }}) as {{ q }}sk_{{ entity_name }}{{ q }},
+{% for bk in _bk_cols %}
+        d.{{ q }}{{ bk }}_nk{{ q }} as {{ q }}{{ bk }}_nk{{ q }},
+{% endfor %}
+{% for attr in attributes %}
+{% if attr == 'is_deleted' %}
+        coalesce(s.{{ q }}is_deleted{{ q }}, d.{{ q }}is_deleted{{ q }}, false) as {{ q }}is_deleted{{ q }},
+{% elif attr == 'deleted_at' %}
+        coalesce(s.{{ q }}deleted_at{{ q }}, d.{{ q }}deleted_at{{ q }}) as {{ q }}deleted_at{{ q }},
+{% else %}
+        d.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+        d.effective_date as effective_date,
+        {% raw %}{{ dimfact_utils.timestamp_sub_ms('s._effective_ts', 1) }}{% endraw %} as expiry_date,
+        false as is_current,
+        d.hash_diff as hash_diff,
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from {% raw %}{{ this }}{% endraw %} d
+    inner join staging s
+      on {% for bk in _bk_cols %}d.{{ q }}{{ bk }}_nk{{ q }} = s.{{ q }}{{ bk }}_nk{{ q }}{% if not loop.last %} and {% endif %}{% endfor %}
+     and d.is_current = true
+    where (
+        {% if db_type == 'mysql' %}not (s.hash_diff <=> d.hash_diff){% else %}s.hash_diff is distinct from d.hash_diff{% endif %}
+{% if 'is_deleted' in attributes %}
+        or {% if db_type == 'mysql' %}coalesce(s.{{ q }}is_deleted{{ q }}, 0) <> 0{% else %}coalesce(s.{{ q }}is_deleted{{ q }}, false) is true{% endif %}
+{% endif %}
+    )
+    {% raw %}{% else %}{% endraw %}
+    select
+        cast(null as {{ sk_sql_type }}) as {{ q }}sk_{{ entity_name }}{{ q }},
+{% for bk in _bk_cols %}
+        s.{{ q }}{{ bk }}_nk{{ q }} as {{ q }}{{ bk }}_nk{{ q }},
+{% endfor %}
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+        cast(null as {{ ts_type }}) as effective_date,
+        cast(null as {{ ts_type }}) as expiry_date,
+        false as is_current,
+        cast(null as {{ str_type }}) as hash_diff,
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staging s
+    where 1 = 0
+    {% raw %}{% endif %}{% endraw %}
+),
+rows_to_open as (
+    {% raw %}{% if is_incremental() and not runtime_disable_incremental %}{% endraw %}
+    select
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}{% for bk in _bk_cols %}'s.{{ q }}{{ bk }}_nk{{ q }}', {% endfor %}'cast(s._effective_ts as text)', 's.hash_diff'{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% endif %}
+{% for bk in _bk_cols %}
+        s.{{ q }}{{ bk }}_nk{{ q }} as {{ q }}{{ bk }}_nk{{ q }},
+{% endfor %}
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+        s._effective_ts as effective_date,
+        cast('9999-12-31' as {{ ts_type }}) as expiry_date,
+        true as is_current,
+        s.hash_diff as hash_diff,
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staging s
+    left join {% raw %}{{ this }}{% endraw %} d
+      on {% for bk in _bk_cols %}d.{{ q }}{{ bk }}_nk{{ q }} = s.{{ q }}{{ bk }}_nk{{ q }}{% if not loop.last %} and {% endif %}{% endfor %}
+     and d.is_current = true
+    where (d.{{ q }}sk_{{ entity_name }}{{ q }} is null{% if db_type == 'mysql' %} or not (s.hash_diff <=> d.hash_diff){% else %} or s.hash_diff is distinct from d.hash_diff{% endif %})
+{% if 'is_deleted' in attributes %}
+      and {% if db_type == 'mysql' %}coalesce(s.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce(s.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+{% endif %}
+    {% raw %}{% else %}{% endraw %}
+    select
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}{% for bk in _bk_cols %}'s.{{ q }}{{ bk }}_nk{{ q }}', {% endfor %}'cast(s._effective_ts as text)', 's.hash_diff'{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% endif %}
+{% for bk in _bk_cols %}
+        s.{{ q }}{{ bk }}_nk{{ q }} as {{ q }}{{ bk }}_nk{{ q }},
+{% endfor %}
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+        s._effective_ts as effective_date,
+        cast('9999-12-31' as {{ ts_type }}) as expiry_date,
+        true as is_current,
+        s.hash_diff as hash_diff,
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staging s
+{% if 'is_deleted' in attributes %}
+    where {% if db_type == 'mysql' %}coalesce(s.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce(s.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+{% endif %}
+    {% raw %}{% endif %}{% endraw %}
+)
+{% else %}
+{# --- SCD6 hybrid: net-effect staged (1 dòng / NK) + union close/insert như trước --- #}
+rows_to_close as (
+    {% raw %}{% if is_incremental() and not runtime_disable_incremental %}{% endraw %}
+    select
+        cast(d.{{ q }}sk_{{ entity_name }}{{ q }} as {{ sk_sql_type }}) as {{ q }}sk_{{ entity_name }}{{ q }},
+        d.{{ q }}{{ business_key }}_nk{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+        d.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+{% for attr in scd3_columns %}
+        d.{{ q }}{{ attr }}{{ q }} as {{ q }}current_{{ attr }}{{ q }},
+        d.{{ q }}{{ attr }}{{ q }} as {{ q }}previous_{{ attr }}{{ q }},
+        d.effective_date as {{ q }}{{ attr }}_effective_date{{ q }},
+{% endfor %}
+        d.effective_date as effective_date,
+        {% raw %}{{ dimfact_utils.timestamp_sub_ms('s._effective_ts', 1) }}{% endraw %} as expiry_date,
+        false as is_current,
+        d.hash_diff as hash_diff,
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from {% raw %}{{ this }}{% endraw %} d
+    inner join staged s
+      on d.{{ q }}{{ business_key }}_nk{{ q }} = s.{{ q }}{{ business_key }}_nk{{ q }}
+     and d.is_current = true
+    where s.event_type in ('UPDATE', 'DELETE')
+      and s._effective_ts >= d.effective_date
+    {% raw %}{% else %}{% endraw %}
+    select
+        cast(null as {{ sk_sql_type }}) as {{ q }}sk_{{ entity_name }}{{ q }},
+        s.{{ q }}{{ business_key }}_nk{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+        cast(null as {{ ts_type }}) as effective_date,
+        cast(null as {{ ts_type }}) as expiry_date,
+        false as is_current,
+        cast(null as {{ str_type }}) as hash_diff,
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staged s
+    where 1 = 0
+    {% raw %}{% endif %}{% endraw %}
+),
+rows_to_insert as (
+    {% raw %}{% if is_incremental() and not runtime_disable_incremental %}{% endraw %}
+    select
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'s.{{ q }}{{ business_key }}_nk{{ q }}', 'cast(s._effective_ts as text)'{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% endif %}
+        s.{{ q }}{{ business_key }}_nk{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+{% for attr in scd3_columns %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}current_{{ attr }}{{ q }},
+        d.{{ q }}{{ attr }}{{ q }} as {{ q }}previous_{{ attr }}{{ q }},
+        s._effective_ts as {{ q }}{{ attr }}_effective_date{{ q }},
+{% endfor %}
+        s._effective_ts as effective_date,
+        cast('9999-12-31' as {{ ts_type }}) as expiry_date,
+        true as is_current,
+        md5(concat_ws('||',
+            upper(trim(coalesce(cast(s.{{ q }}{{ business_key }}_nk{{ q }} as text), ''))),
+            upper(trim(coalesce(cast(s._effective_ts as text), '')))
+        )) as hash_diff,
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staged s
+    left join {% raw %}{{ this }}{% endraw %} d
+      on d.{{ q }}{{ business_key }}_nk{{ q }} = s.{{ q }}{{ business_key }}_nk{{ q }}
+     and d.is_current = true
+    where s.event_type in ('INSERT', 'UPDATE')
+    {% raw %}{% else %}{% endraw %}
+    select
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'s.{{ q }}{{ business_key }}_nk{{ q }}', 'cast(s._effective_ts as text)'{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ entity_name }}{{ q }},
+        {% endif %}
+        s.{{ q }}{{ business_key }}_nk{{ q }} as {{ q }}{{ business_key }}_nk{{ q }},
+{% for attr in attributes %}
+        s.{{ q }}{{ attr }}{{ q }} as {{ q }}{{ attr }}{{ q }},
+{% endfor %}
+        s._effective_ts as effective_date,
+        cast('9999-12-31' as {{ ts_type }}) as expiry_date,
+        true as is_current,
+        md5(concat_ws('||',
+            upper(trim(coalesce(cast(s.{{ q }}{{ business_key }}_nk{{ q }} as text), ''))),
+            upper(trim(coalesce(cast(s._effective_ts as text), '')))
+        )) as hash_diff,
+        {% raw %}current_timestamp{% endraw %} as _loaded_at
+    from staged s
+    where s.event_type in ('INSERT', 'UPDATE')
+    {% raw %}{% endif %}{% endraw %}
+)
+{% endif %}
+select * from rows_to_close
+union all
+select * from {% if scd_type_num == 2 %}rows_to_open{% else %}rows_to_insert{% endif %}
+
+{# ============================================================================ #}
+{# SCD TYPE 3 — Previous Value (table materialization)                          #}
+{# ============================================================================ #}
+{% elif scd_type_num == 3 %}
+-- ============================================================================
+-- SCD Type 3: Previous Value — current_<attr> + previous_<attr>
+-- ============================================================================
+transformed as (
+    select
+        {% set q_bk = q ~ business_key ~ q %}
+        {% set q_sk = q ~ 'sk_' ~ entity_name ~ q %}
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q_sk }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q_sk }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'{{ q }}{{ business_key }}{{ q }}'{% raw %}]) }}{% endraw %} as {{ q_sk }},
+        {% endif %}
+        {{ q_bk }} as {{ business_key }}_nk,
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+{% if attr in scd3_columns %}
+        {{ q }}{{ attr }}{{ q }} as {{ q }}current_{{ attr }}{{ q }},
+        cast(null as {{ str_type }}) as {{ q }}previous_{{ attr }}{{ q }},
+        {% raw %}current_timestamp{% endraw %} as {{ q }}{{ attr }}_effective_date{{ q }},
+{% else %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+    from source
+),
+
+unknown_record as (
+    select
+        cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}) as {{ q_sk }},
+{% set bk_type = attribute_types.get(business_key, 'varchar') %}
+{% if 'int' in bk_type or 'numeric' in bk_type or 'bigint' in bk_type or 'smallint' in bk_type %}
+        cast(-1 as {{ int_type }}) as {{ business_key }}_nk,
+{% else %}
+        cast('UNKNOWN' as {{ str_type }}) as {{ business_key }}_nk,
+{% endif %}
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+{% if attr in scd3_columns %}
+        cast('UNKNOWN' as {{ str_type }}) as {{ q }}current_{{ attr }}{{ q }},
+        cast(null as {{ str_type }}) as {{ q }}previous_{{ attr }}{{ q }},
+        cast(null as {{ ts_type }}) as {{ q }}{{ attr }}_effective_date{{ q }},
+{% else %}
+{% set atype = attribute_types.get(attr, 'varchar') %}
+{% if 'int' in atype or 'numeric' in atype or 'bigint' in atype %}
+        cast(-1 as {{ int_type }}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'timestamp' in atype or 'date' in atype %}
+        cast(null as {{ ts_type }}) as {{ q }}{{ attr }}{{ q }},
+{% else %}
+        cast(null as {{ str_type }}) as {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        current_timestamp as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+)
+
+select * from transformed
+union all
+select * from unknown_record
+
+{# ============================================================================ #}
+{# SCD TYPE 0 — Retain Original (table, never updates tracked columns)          #}
+{# ============================================================================ #}
+{% elif scd_type_num == 0 %}
+-- ============================================================================
+-- SCD Type 0: Retain Original — columns never change after initial load
+-- Columns: {{ scd0_columns | join(', ') }}
+-- ============================================================================
+transformed as (
+    select
+        {% set q_bk = q ~ business_key ~ q %}
+        {% set q_sk = q ~ 'sk_' ~ entity_name ~ q %}
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q_sk }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q_sk }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'{{ q }}{{ business_key }}{{ q }}'{% raw %}]) }}{% endraw %} as {{ q_sk }},
+        {% endif %}
+        {{ q_bk }} as {{ business_key }}_nk,
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+    from source
+),
+
+unknown_record as (
+    select
+        cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}) as {{ q_sk }},
+{% set bk_type = attribute_types.get(business_key, 'varchar') %}
+{% if 'int' in bk_type or 'numeric' in bk_type or 'bigint' in bk_type or 'smallint' in bk_type %}
+        cast(-1 as {{ int_type }}) as {{ business_key }}_nk,
+{% else %}
+        cast('UNKNOWN' as {{ str_type }}) as {{ business_key }}_nk,
+{% endif %}
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+{% set atype = attribute_types.get(attr, 'varchar') %}
+{% if 'int' in atype or 'numeric' in atype or 'bigint' in atype %}
+        cast(-1 as {{ int_type }}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'timestamp' in atype or 'date' in atype %}
+        cast(null as {{ ts_type }}) as {{ q }}{{ attr }}{{ q }},
+{% else %}
+        cast(null as {{ str_type }}) as {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        current_timestamp as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+)
+
+select * from transformed
+union all
+select * from unknown_record
+
+{# ============================================================================ #}
+{# SCD TYPE 1 — Full Overwrite (table)                                          #}
+{# ============================================================================ #}
+{% else %}
+-- ============================================================================
+-- SCD Type 1: full overwrite (table)
+-- ============================================================================
+transformed as (
+    select
+        {% set q_bk = q ~ business_key ~ q %}
+        {% set q_sk = q ~ 'sk_' ~ entity_name ~ q %}
+        {% if sk_strategy in ['sequence', 'identity'] %}
+        {% raw %}nextval('{{ this.schema }}.seq_sk_{{ this.identifier | replace('dim_', '') }}'){% endraw %} as {{ q_sk }},
+        {% elif sk_strategy == 'uuid' %}
+        {% if db_type == 'mysql' %}uuid(){% else %}gen_random_uuid(){% endif %} as {{ q_sk }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}'{{ q }}{{ business_key }}{{ q }}'{% raw %}]) }}{% endraw %} as {{ q_sk }},
+        {% endif %}
+        {{ q_bk }} as {{ business_key }}_nk,
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+        {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        {% raw %}current_timestamp{% endraw %} as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+    from source
+),
+
+unknown_record as (
+    select
+        cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}) as {{ q_sk }},
+{% set bk_type = attribute_types.get(business_key, 'varchar') %}
+{% if 'int' in bk_type or 'numeric' in bk_type or 'bigint' in bk_type or 'smallint' in bk_type %}
+        cast(-1 as {{ int_type }}) as {{ business_key }}_nk,
+{% else %}
+        cast('UNKNOWN' as {{ str_type }}) as {{ business_key }}_nk,
+{% endif %}
+{% for attr in attributes %}
+{% if attr != business_key and attr not in ['_loaded_at', '_row_num'] %}
+{% set atype = attribute_types.get(attr, 'varchar') %}
+{% if 'int' in atype or 'numeric' in atype or 'bigint' in atype %}
+        cast(-1 as {{ int_type }}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'timestamp' in atype or 'date' in atype %}
+        cast(null as {{ ts_type }}) as {{ q }}{{ attr }}{{ q }},
+{% else %}
+        cast(null as {{ str_type }}) as {{ q }}{{ attr }}{{ q }},
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if audit_columns %}
+        current_timestamp as load_timestamp,
+        'dimfact' as source_system,
+{% endif %}
+        current_timestamp as _loaded_at,
+        null as etl_batch_id
+)
+
+select * from transformed
+union all
+select * from unknown_record
+{% endif %}
+{% endif %}

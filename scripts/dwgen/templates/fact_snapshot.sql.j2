@@ -1,0 +1,59 @@
+-- ============================================================================
+-- PERIODIC SNAPSHOT FACT: {{ fact_name }}
+-- Grain: {{ grain_description }}
+-- Snapshot Date: {{ snapshot_date_column }}
+-- Period: {{ snapshot_period }}
+-- ============================================================================
+{% set q = q | default('"') %}
+{% set db_type = db_type | default('postgres') %}
+
+{% raw %}{{ config(materialized='table') }}{% endraw %}
+
+with source as (
+    select * from {% raw %}{{ ref('{% endraw %}{{ source_table }}{% raw %}') }}{% endraw %}
+),
+
+snapshot as (
+    select
+{% if snapshot_period == 'daily' %}
+        cast({{ q }}{{ snapshot_date_column }}{{ q }} as date) as snapshot_date,
+{% elif snapshot_period == 'weekly' %}
+        {% if db_type == 'mysql' %}date({{ q }}{{ snapshot_date_column }}{{ q }} - interval (weekday({{ q }}{{ snapshot_date_column }}{{ q }})) day){% else %}cast(date_trunc('week', cast({{ q }}{{ snapshot_date_column }}{{ q }} as date)) as date){% endif %} as snapshot_date,
+{% elif snapshot_period == 'monthly' %}
+        {% if db_type == 'mysql' %}date_format({{ q }}{{ snapshot_date_column }}{{ q }}, '%Y-%m-01'){% else %}cast(date_trunc('month', cast({{ q }}{{ snapshot_date_column }}{{ q }} as date)) as date){% endif %} as snapshot_date,
+{% endif %}
+{% for dk in dimension_keys %}
+        {{ q }}{{ dk }}{{ q }},
+{% endfor %}
+{% for m in measures %}
+        {{ m.agg_function }}({{ q }}{{ m.column }}{{ q }}) as {{ q }}{{ m.alias }}{{ q }}{{ ',' if not loop.last }}
+{% endfor %}
+    from source
+    group by
+{% if snapshot_period == 'daily' %}
+        cast({{ q }}{{ snapshot_date_column }}{{ q }} as date){{ ',' if dimension_keys }}
+{% elif snapshot_period == 'weekly' %}
+        {% if db_type == 'mysql' %}date({{ q }}{{ snapshot_date_column }}{{ q }} - interval (weekday({{ q }}{{ snapshot_date_column }}{{ q }})) day){% else %}date_trunc('week', cast({{ q }}{{ snapshot_date_column }}{{ q }} as date)){% endif %}{{ ',' if dimension_keys }}
+{% elif snapshot_period == 'monthly' %}
+        {% if db_type == 'mysql' %}date_format({{ q }}{{ snapshot_date_column }}{{ q }}, '%Y-%m-01'){% else %}date_trunc('month', cast({{ q }}{{ snapshot_date_column }}{{ q }} as date)){% endif %}{{ ',' if dimension_keys }}
+{% endif %}
+{% for dk in dimension_keys %}
+        {{ q }}{{ dk }}{{ q }}{{ ',' if not loop.last }}
+{% endfor %}
+),
+
+final as (
+    select
+        {% raw %}{{ dbt_utils.generate_surrogate_key(['snapshot_date'{% endraw %}{% for dk in dimension_keys %}, '{{ dk }}'{% endfor %}{% raw %}]) }}{% endraw %} as {{ q }}sk_{{ event_name }}{{ q }},
+        snapshot_date,
+{% for dk in dimension_keys %}
+        {{ q }}{{ dk }}{{ q }},
+{% endfor %}
+{% for m in measures %}
+        {{ q }}{{ m.alias }}{{ q }}{{ ',' if not loop.last }}
+{% endfor %}
+        ,current_timestamp as _loaded_at
+    from snapshot
+)
+
+select * from final

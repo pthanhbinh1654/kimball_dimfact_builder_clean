@@ -1,0 +1,135 @@
+-- ============================================================================
+-- DATE DIMENSION: {{ dim_name }}
+-- Range: {{ start_date }} → {{ end_date }}
+-- Locale: {{ locale | default('vi') }}
+-- Kimball standard date dimension with fiscal calendar support
+-- ============================================================================
+
+{{ '{{' }} config(materialized='{{ materialization | default("table") }}') {{ '}}' }}
+
+{# normalize locale defensively (UI/backend may send 'VI', 'vi ', etc.) #}
+{% set locale = (locale | default('vi') | lower | trim) %}
+
+{# Column naming: vi -> Vietnamese (no diacritics), else -> English (standard) #}
+{% if locale == 'vi' %}
+    {% set c_date_key = 'khoa_ngay' %}
+    {% set c_full_date = 'ngay' %}
+    {% set c_year = 'nam' %}
+    {% set c_quarter = 'quy' %}
+    {% set c_month = 'thang' %}
+    {% set c_day_of_month = 'ngay_trong_thang' %}
+    {% set c_day_of_week = 'thu_trong_tuan' %}
+    {% set c_day_of_year = 'ngay_trong_nam' %}
+    {% set c_day_name = 'ten_thu' %}
+    {% set c_month_name = 'ten_thang' %}
+    {% set c_year_quarter = 'nam_quy' %}
+    {% set c_year_month = 'nam_thang' %}
+    {% set c_is_weekend = 'la_cuoi_tuan' %}
+    {% set c_is_holiday = 'la_ngay_le' %}
+    {% set c_iso_week_number = 'so_tuan_iso' %}
+{% else %}
+    {% set c_date_key = 'date_key' %}
+    {% set c_full_date = 'full_date' %}
+    {% set c_year = 'year' %}
+    {% set c_quarter = 'quarter' %}
+    {% set c_month = 'month' %}
+    {% set c_day_of_month = 'day_of_month' %}
+    {% set c_day_of_week = 'day_of_week' %}
+    {% set c_day_of_year = 'day_of_year' %}
+    {% set c_day_name = 'day_name' %}
+    {% set c_month_name = 'month_name' %}
+    {% set c_year_quarter = 'year_quarter' %}
+    {% set c_year_month = 'year_month' %}
+    {% set c_is_weekend = 'is_weekend' %}
+    {% set c_is_holiday = 'is_holiday' %}
+    {% set c_iso_week_number = 'iso_week_number' %}
+{% endif %}
+
+{% if db_type == 'mysql' %}
+with recursive date_spine as (
+    select cast('{{ start_date }}' as date) as date_day
+    union all
+    select date_add(date_day, interval 1 day)
+    from date_spine
+    where date_day < cast('{{ end_date }}' as date)
+),
+
+final as (
+    select
+        cast(date_format(date_day, '%Y%m%d') as unsigned) as {{ c_date_key }},
+        date_day as {{ c_full_date }},
+        year(date_day) as {{ c_year }},
+        quarter(date_day) as {{ c_quarter }},
+        month(date_day) as {{ c_month }},
+        day(date_day) as {{ c_day_of_month }},
+        weekday(date_day) as {{ c_day_of_week }},
+        dayofyear(date_day) as {{ c_day_of_year }},
+{% if locale == 'vi' %}
+        case weekday(date_day) when 0 then 'Thứ hai' when 1 then 'Thứ ba' when 2 then 'Thứ tư' when 3 then 'Thứ năm' when 4 then 'Thứ sáu' when 5 then 'Thứ bảy' when 6 then 'Chủ nhật' else '' end as {{ c_day_name }},
+        concat('Tháng ', month(date_day)) as {{ c_month_name }},
+{% else %}
+        dayname(date_day) as {{ c_day_name }},
+        monthname(date_day) as {{ c_month_name }},
+{% endif %}
+        concat(year(date_day), '-', quarter(date_day)) as {{ c_year_quarter }},
+        date_format(date_day, '%Y-%m') as {{ c_year_month }},
+        case when weekday(date_day) >= 5 then true else false end as {{ c_is_weekend }},
+{% if holidays %}
+        case when date_day in (
+{% for h in holidays %}
+            cast('{{ h }}' as date){{ ',' if not loop.last }}
+{% endfor %}
+        ) then true else false end as {{ c_is_holiday }},
+{% else %}
+        false as {{ c_is_holiday }},
+{% endif %}
+        weekofyear(date_day) as {{ c_iso_week_number }},
+        current_timestamp as _loaded_at
+    from date_spine
+)
+
+select * from final
+{% else %}
+with date_spine as (
+    select
+        cast('{{ start_date }}' as date) + generate_series(0,
+            cast('{{ end_date }}' as date) - cast('{{ start_date }}' as date)
+        ) as date_day
+),
+
+final as (
+    select
+        cast(to_char(date_day, 'YYYYMMDD') as integer) as {{ c_date_key }},
+        date_day as {{ c_full_date }},
+        cast(extract(year from date_day) as int) as {{ c_year }},
+        cast(extract(quarter from date_day) as int) as {{ c_quarter }},
+        cast(extract(month from date_day) as int) as {{ c_month }},
+        cast(extract(day from date_day) as int) as {{ c_day_of_month }},
+        cast(extract(dow from date_day) as int) as {{ c_day_of_week }},
+        cast(extract(doy from date_day) as int) as {{ c_day_of_year }},
+{% if locale == 'vi' %}
+        case extract(dow from date_day) when 0 then 'Chủ nhật' when 1 then 'Thứ hai' when 2 then 'Thứ ba' when 3 then 'Thứ tư' when 4 then 'Thứ năm' when 5 then 'Thứ sáu' when 6 then 'Thứ bảy' else '' end as {{ c_day_name }},
+        ('Tháng ' || extract(month from date_day)) as {{ c_month_name }},
+{% else %}
+        to_char(date_day, 'TMDay') as {{ c_day_name }},
+        to_char(date_day, 'TMMonth') as {{ c_month_name }},
+{% endif %}
+        to_char(date_day, 'YYYY-Q') as {{ c_year_quarter }},
+        to_char(date_day, 'YYYY-MM') as {{ c_year_month }},
+        case when extract(dow from date_day) in (0, 6) then true else false end as {{ c_is_weekend }},
+{% if holidays %}
+        case when date_day in (
+{% for h in holidays %}
+            cast('{{ h }}' as date){{ ',' if not loop.last }}
+{% endfor %}
+        ) then true else false end as {{ c_is_holiday }},
+{% else %}
+        false as {{ c_is_holiday }},
+{% endif %}
+        cast(extract(week from date_day) as int) as {{ c_iso_week_number }},
+        current_timestamp as _loaded_at
+    from date_spine
+)
+
+select * from final
+{% endif %}

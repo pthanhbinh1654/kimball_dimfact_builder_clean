@@ -1,0 +1,50 @@
+# Cấu hình schema tập trung (chỉnh 1 nơi duy nhất tại đây).
+# Pipeline chuẩn:
+#   raw -> staging -> dim -> fact
+#
+# Naming (runner / CLI / Airflow): dbt --select = stem of models/**/*.sql (no .sql suffix).
+#   models/staging/stg_*.sql → stg_* ; models/dimensions/dim_*.sql → dim_* ; models/facts/fact_*.sql → fact_*
+#   dimfact_input_table('x') = raw table; committed staging model is usually stg_x.sql in models/staging/.
+vars:
+  # 4 schema lõi của pipeline
+  raw_schema: w_2304_raw
+  staging_schema: w_2304_staging
+  dim_schema: w_2304_dim
+  fact_schema: w_2304_fact
+  # Schema cố định lưu metadata/watermark (pipeline_state)
+  metadata_schema: pipeline_state
+  # Legacy vars (kept only for old templates/tools still reading input/output).
+  #input_schema: w_2304_staging
+  #output_schema: w_2304_dim
+  # Watermark staging incremental (lần chạy >=2, is_incremental() = true):
+  # - Production (Kimchinam, TRUNCATE staging): dim/fact có cdc_log_* — bật model bên dưới, TẮT use_staging_self
+  # dimfact_staging_watermark_model: dim_cfla_Phong
+  # - Dev / chưa build dim / không TRUNCATE staging: MAX(cdc) lấy từ chính bảng staging
+  dimfact_staging_watermark_use_staging_self: true
+  dimfact_staging_watermark_infer_dim_ref: false
+  # Chặn reload snapshot sau TRUNCATE khi dim đã có data (staging_latest). Mặc định dùng cùng model như watermark:
+  # dimfact_staging_snapshot_guard_model: dim_cfla_Phong
+
+name: dimfact_utils
+version: 1.0.0
+profile: dimfact_profile
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+dispatch:
+  - macro_namespace: dimfact_utils
+    search_order: ['dimfact_utils']
+
+models:
+  dimfact_utils:
+    +materialized: table
+    # Đầu vào: models/staging ghi vào staging_schema.
+    staging:
+      +materialized: view
+      +schema: "{{ var('staging_schema', 'test_staging') }}"
+    # Đầu ra trung gian: dimensions ghi vào dim_schema.
+    dimensions:
+      +schema: "{{ var('dim_schema', 'test_dim') }}"
+    # Đầu ra cuối: facts ghi vào fact_schema.
+    facts:
+      +schema: "{{ var('fact_schema', 'test_fact') }}"

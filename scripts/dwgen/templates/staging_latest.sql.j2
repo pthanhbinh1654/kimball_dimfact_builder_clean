@@ -1,0 +1,384 @@
+-- ============================================================================
+-- STAGING LATEST: stg_{{ raw_table_name }} — MẶC ĐỊNH = SNAPSHOT (1 grain = 1 dòng, CDC latest)
+-- staging_row_semantics:
+--   current_state (DEFAULT) — CTE cdc_state; watermark RAW luôn bật (không phụ thuộc is_incremental) để DROP staging không “full RAW” sai;
+--                             ROW_NUMBER partition GRAIN, incremental delete+insert + unique_key grain (PG <15 không hỗ trợ MERGE). Không event_type ở snapshot.
+--   event_buffer — LEGACY: log-level dedup (file,pos,grain) + UNION snapshot; chỉ bật khi FACT event-level hoặc DIM SCD2 cần stream.
+-- cdc_log_file output: cdc_log_file_sort_key()
+-- ============================================================================
+{% set q = q | default('"') %}
+{% set db_type = db_type | default('postgres') %}
+{% set ts_type = 'datetime' if db_type == 'mysql' else 'timestamp without time zone' %}
+{% set cdc_pos_cast = 'signed' if db_type == 'mysql' else 'bigint' %}
+{% set txt_type = 'char' if db_type == 'mysql' else 'text' %}
+{% set fk_column_names = fk_column_names | default([]) %}
+{% set fk_refs = fk_refs | default({}) %}
+{% set materialization = materialization | default('view') %}
+{% set biz_col_overrides = biz_col_overrides | default({}) %}
+{% set biz_extra_cols = biz_extra_cols | default([]) %}
+{% set biz_flag_conditions = biz_flag_conditions | default([]) %}
+{% set grain_columns = grain_columns | default([]) %}
+{% set regexp_clean_columns = regexp_clean_columns | default([]) %}
+{% set has_ab_cdc_updated = (columns | selectattr('name', 'equalto', '_ab_cdc_updated_at') | list | length) > 0 %}
+{% set has_ab_cdc_deleted = (columns | selectattr('name', 'equalto', '_ab_cdc_deleted_at') | list | length) > 0 %}
+{% set has_airbyte_extracted_at = (columns | selectattr('name', 'equalto', '_airbyte_extracted_at') | list | length) > 0 %}
+{% set staging_row_semantics = staging_row_semantics | default('current_state') | lower | trim %}
+{% set staging_ingestion_dedup = staging_ingestion_dedup | default(true) %}
+{% set staging_unique_key = staging_unique_key | default(['cdc_log_file', 'cdc_log_pos']) %}
+{% set has_cdc_deleted = has_cdc_deleted | default(false) %}
+{% set has_ab_cdc_log_file = (columns | selectattr('name', 'equalto', '_ab_cdc_log_file') | list | length) > 0 %}
+{% set has_ab_cdc_log_pos = (columns | selectattr('name', 'equalto', '_ab_cdc_log_pos') | list | length) > 0 %}
+{% set use_cs = staging_row_semantics == 'current_state' and has_ab_cdc_log_file and has_ab_cdc_log_pos %}
+{% set cdc_ingest_dedup = staging_ingestion_dedup and has_ab_cdc_log_file and has_ab_cdc_log_pos and has_airbyte_extracted_at %}
+{% set use_snapshot_bootstrap = has_ab_cdc_updated %}
+{% set raw_col_names = columns | map(attribute='name') | list %}
+{% set exclude_columns = exclude_columns | default([]) %}
+{% macro staging_raw_col_list(alias) -%}
+{% set ns = namespace(first=true) %}
+{% for col in columns %}
+{% if col.name not in exclude_columns or col.name in protected_cdc_cols or (col.name == '_airbyte_extracted_at' and has_airbyte_extracted_at) %}
+{% if col.name[0:4] == '_ab_' and col.name not in latest_keep_cdc %}
+{% else %}
+{%- if not ns.first %},
+{% endif %}
+{% set ns.first = false %}
+    {{ alias }}.{{ q }}{{ col.name }}{{ q }}
+{% endif %}
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+{% set cdc_order_cols = cdc_order_columns | default([]) %}
+{% set protected_cdc_cols = ['_ab_cdc_log_file', '_ab_cdc_log_pos', '_ab_cdc_cursor', '_ab_cdc_updated_at', '_ab_cdc_deleted_at'] %}
+{% set cdc_aliases = {
+  '_ab_cdc_log_file': 'cdc_log_file',
+  '_ab_cdc_log_pos': 'cdc_log_pos',
+  '_ab_cdc_updated_at': 'cdc_updated_at',
+  '_ab_cdc_deleted_at': 'cdc_deleted_at'
+} %}
+{% set latest_keep_cdc = ['_ab_cdc_log_file', '_ab_cdc_log_pos', '_ab_cdc_cursor', '_ab_cdc_updated_at', '_ab_cdc_deleted_at'] %}
+{% set loaded_at_col = loaded_at_from_raw | default(none) %}
+
+{{ '{{' }} config(
+    materialized='{{ materialization }}'
+    {%- if materialization == 'incremental' -%}
+    ,unique_key=[
+        {% for u in staging_unique_key %}{% if db_type == 'postgres' or db_type == 'redshift' %}'\"{{ u }}\"'{% else %}'{{ u }}'{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+    ]
+{% if use_cs %}
+{# delete+insert: tương thích mọi Postgres (merge strategy cần PG15+ và gây lỗi từ incremental lần 2). #}
+    ,incremental_strategy='delete+insert'
+{# Tránh lỗi relation pipeline_state does not exist — DDL idempotent mỗi run (IF NOT EXISTS). #}
+    ,pre_hook=[
+        "{{ '{{' }} init_etl_metadata_schema() {{ '}}' }}",
+        "{{ '{{' }} create_pipeline_state() {{ '}}' }}"
+    ]
+{# post_hook: watermark — this.schema__this.identifier khớp cdc_state (khớp alias bảng / không dùng model.name). #}
+    ,post_hook=[
+        "{{ '{{' }} commit_pipeline_state_from_this() {{ '}}' }}"
+    ]
+{% else %}
+    ,incremental_strategy='delete+insert'
+{% endif %}
+    {%- endif -%}
+) {{ '}}' }}
+
+with
+raw_source as (
+    select *
+    from {{ '{{' }} dimfact_input_table('{{ raw_table_name }}') {{ '}}' }}
+),
+{% if use_cs %}
+{% set ns_part = namespace(items=[]) %}
+{% for gc in grain_columns %}
+{% if gc in raw_col_names and gc not in exclude_columns %}
+{% set ns_part.items = ns_part.items + [gc] %}
+{% endif %}
+{% endfor %}
+cdc_state as (
+    select
+        {{ '{{' }} cdc_log_file_sort_key('s.last_log_file') {{ '}}' }} as last_file_key,
+        coalesce(s.last_log_pos, 0{% if db_type != 'mysql' %}::bigint{% endif %}) as last_pos
+    from {{ '{{' }} etl_meta_schema() {{ '}}' }}.pipeline_state s
+    where s.pipeline_name = {{ '{{' }} dimfact_pipeline_state_key_default_sql_literal() {{ '}}' }}
+    limit 1
+),
+{# Một dòng bound: RAW _ab_cdc_log_file (chuỗi binlog) và pipeline_state.last_log_file (thường là chuỗi rank '14') đều qua cdc_log_file_sort_key → cùng không gian bigint. #}
+cdc_bounds as (
+    select
+        coalesce((select last_file_key from cdc_state), {% if db_type == 'mysql' %}-1{% else %}-1::bigint{% endif %}) as bound_file_key,
+        coalesce((select last_pos from cdc_state), {% if db_type == 'mysql' %}0{% else %}0::bigint{% endif %}) as bound_log_pos
+),
+source_data as (
+    select _wf.*
+    from (
+        select
+            src.*,
+            {{ '{{' }} cdc_log_file_sort_key('src.{{ q }}_ab_cdc_log_file{{ q }}') {{ '}}' }} as _df_cdc_file_key,
+            cast(src.{{ q }}_ab_cdc_log_pos{{ q }} as {{ cdc_pos_cast }}) as _df_cdc_log_pos_num
+        from raw_source src
+    ) _wf
+    where (
+        _wf._df_cdc_file_key > (select bound_file_key from cdc_bounds)
+        or (
+            _wf._df_cdc_file_key = (select bound_file_key from cdc_bounds)
+            and _wf._df_cdc_log_pos_num > (select bound_log_pos from cdc_bounds)
+        )
+    )
+),
+ranked as (
+    select
+        src.*,
+        row_number() over (
+            partition by
+{% if ns_part.items | length > 0 %}
+{% for gc in ns_part.items %}
+                src.{{ q }}{{ gc }}{{ q }}{% if not loop.last %},{% endif %}
+
+{% endfor %}
+{% elif pk_columns and pk_columns | length > 0 %}
+                src.{{ q }}{{ pk_columns[0] }}{{ q }}
+{% else %}
+                1
+{% endif %}
+            order by
+                src._df_cdc_file_key desc,
+                src._df_cdc_log_pos_num desc{% if db_type != 'mysql' %} nulls last{% endif %}{% if has_ab_cdc_updated %},
+                cast(src.{{ q }}_ab_cdc_updated_at{{ q }} as {{ ts_type }}) desc{% if db_type != 'mysql' %} nulls last{% endif %}{% endif %}{% if has_airbyte_extracted_at %},
+                cast(src.{{ q }}_airbyte_extracted_at{{ q }} as {{ ts_type }}) desc{% if db_type != 'mysql' %} nulls last{% endif %}{% endif %},
+                case
+{% if has_ab_cdc_deleted %}
+                    when src.{{ q }}_ab_cdc_deleted_at{{ q }} is not null then 3
+{% endif %}
+{% if has_ab_cdc_updated %}
+                    when src.{{ q }}_ab_cdc_updated_at{{ q }} is not null then 2
+{% endif %}
+                    else 1
+                end desc
+        ) as _df_stg_rn
+    from source_data src
+),
+deduped as (
+    select * from ranked
+    where _df_stg_rn = 1
+),
+{% elif staging_row_semantics == 'event_buffer' and use_snapshot_bootstrap %}
+cdc_data as (
+    select
+{{ staging_raw_col_list('src') }}
+    from raw_source src
+    where src.{{ q }}_ab_cdc_updated_at{{ q }} is not null
+),
+{% if cdc_ingest_dedup %}
+cdc_dedup as (
+    select
+{{ staging_raw_col_list('_w') }}
+    from (
+        select
+            src.*,
+            row_number() over (
+                partition by
+                    src.{{ q }}_ab_cdc_log_file{{ q }},
+                    src.{{ q }}_ab_cdc_log_pos{{ q }}
+{% for gc in grain_columns %}
+{% if gc in raw_col_names and gc not in exclude_columns %}
+                    , src.{{ q }}{{ gc }}{{ q }}
+{% endif %}
+{% endfor %}
+                order by src.{{ q }}_airbyte_extracted_at{{ q }} desc{% if db_type != 'mysql' %} nulls last{% endif %}
+            ) as _ingest_rn
+        from cdc_data src
+    ) _w
+    where _w._ingest_rn = 1
+),
+{% else %}
+cdc_dedup as (
+    select
+{{ staging_raw_col_list('d') }}
+    from cdc_data d
+),
+{% endif %}
+snapshot_data as (
+    select
+{{ staging_raw_col_list('sn') }}
+    from raw_source sn
+    where sn.{{ q }}_ab_cdc_updated_at{{ q }} is null
+),
+source as (
+    select * from cdc_dedup
+    union all
+    select *
+    from snapshot_data
+{% raw %}
+    {% set _df_snap_guard = var('dimfact_staging_snapshot_guard_model', var('dimfact_staging_watermark_model', none)) %}
+    {% if _df_snap_guard %}
+    where not exists (select 1 from {{ ref(_df_snap_guard) }} _dimfact_snap_guard limit 1)
+    {% endif %}
+{% endraw %}
+),
+{% else %}
+source as (
+    select * from raw_source
+),
+{% endif %}
+
+cleaned as (
+    select
+{% set ns = namespace(first=true) %}
+{% for col in columns %}
+{% if col.name not in exclude_columns or col.name in protected_cdc_cols %}
+{% if col.name[0:4] == '_ab_' and col.name not in latest_keep_cdc %}
+{# Latest: bỏ các CDC metadata khác (vd _ab_cdc_cursor chỉ giữ lại nếu trong latest_keep_cdc) #}
+{% else %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        -- {{ col.name }} ({{ col.data_type }})
+{% set cq = q ~ col.name ~ q %}
+{% set out_name = rename_map.get(col.name, col.name) if rename_map else col.name %}
+{% set out_q = q ~ out_name ~ q %}
+{% if col.name == '_ab_cdc_log_file' %}
+        {{ '{{' }} cdc_log_file_sort_key({{ cq }}) {{ '}}' }} as {{ q }}cdc_log_file{{ q }}
+{% elif col.name == '_ab_cdc_log_pos' %}
+        cast({{ cq }} as {{ cdc_pos_cast }}) as {{ q }}cdc_log_pos{{ q }}
+{% elif col.name == '_ab_cdc_updated_at' %}
+        cast({{ cq }} as {{ ts_type }}) as {{ q }}cdc_updated_at{{ q }}
+{% elif col.name == '_ab_cdc_deleted_at' %}
+        cast({{ cq }} as {{ ts_type }}) as {{ q }}cdc_deleted_at{{ q }}
+{% elif col.name in cdc_aliases %}
+        {{ cq }} as {{ q }}{{ cdc_aliases[col.name] }}{{ q }}
+{% elif col.name[0:9] == '_airbyte_' or col.name[0:5] == '_sdc_' or col.name[0:10] == '_fivetran_' %}
+        {{ cq }}{% if out_name != col.name %} as {{ out_q }}{% endif %}
+{% elif col.name in biz_col_overrides %}
+        -- [BIZ] {{ biz_col_overrides[col.name][1] }}
+        {{ biz_col_overrides[col.name][0] }} as {{ out_q }}
+{% elif col.is_pk %}
+        {{ cq }}{% if out_name != col.name %} as {{ out_q }}{% endif %}
+{% elif col.name in fk_column_names %}
+        {{ cq }}{% if out_name != col.name %} as {{ out_q }}{% endif %}
+{% elif col.data_type in date_types %}
+        cast({{ cq }} as {{ ts_type }}) as {{ out_q }}
+{% elif col.data_type in text_types %}
+{% if col.name in regexp_clean_columns %}
+        regexp_replace(trim(both from {{ cq }}), '[^\x20-\x7E]', '', 'g') as {{ out_q }}
+{% else %}
+        trim(both from {{ cq }}) as {{ out_q }}
+{% endif %}
+{% elif col.data_type in json_types %}
+        trim(cast({{ cq }} as {{ txt_type }})) as {{ out_q }}
+{% elif col.data_type in numeric_types %}
+        {{ cq }}{% if out_name != col.name %} as {{ out_q }}{% endif %}
+{% else %}
+        {{ cq }}{% if out_name != col.name %} as {{ out_q }}{% endif %}
+{% endif %}
+{% endif %}
+{% endif %}
+{% endfor %}
+{% for extra in biz_extra_cols %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        -- [BIZ] {{ extra.description }}
+        {{ extra.expression }} as {{ q }}{{ extra.output_col }}{{ q }}
+{% endfor %}
+{% if biz_flag_conditions %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        case
+{% for cond in biz_flag_conditions %}
+            when {{ cond.sql_condition }} then 1
+{% endfor %}
+            else 0
+        end as {{ q }}is_invalid{{ q }}
+{% endif %}
+{# ── Soft Delete Normalize ── #}
+{% if has_cdc_deleted %}
+{# PG/MySQL: không thể tham chiếu alias cdc_deleted_at trong cùng SELECT — dùng cột nguồn #}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        case when {{ q }}_ab_cdc_deleted_at{{ q }} is not null then true else false end as is_deleted,
+        {{ q }}_ab_cdc_deleted_at{{ q }} as deleted_at
+{% if not use_cs %}
+        ,
+        case
+          when {{ q }}_ab_cdc_deleted_at{{ q }} is not null then 'DELETE'
+          when {{ q }}_ab_cdc_updated_at{{ q }} is not null then 'UPDATE'
+          else 'INSERT'
+        end as event_type
+{% endif %}
+{% elif not has_cdc_deleted and has_ab_cdc_updated %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        case when {% if has_ab_cdc_deleted %}{{ q }}_ab_cdc_deleted_at{{ q }} is not null{% else %}false{% endif %} then true else false end as is_deleted,
+        {% if has_ab_cdc_deleted %}{{ q }}_ab_cdc_deleted_at{{ q }}{% else %}cast(null as {{ ts_type }}){% endif %} as deleted_at
+{% if not use_cs %}
+        ,
+        case
+          when {% if has_ab_cdc_deleted %}{{ q }}_ab_cdc_deleted_at{{ q }} is not null{% else %}false{% endif %} then 'DELETE'
+          when {{ q }}_ab_cdc_updated_at{{ q }} is not null then 'UPDATE'
+          else 'INSERT'
+        end as event_type
+{% endif %}
+{% endif %}
+{% if pk_columns %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        case when {{ q ~ pk_columns[0] ~ q }} is null then 1 else 0 end as {{ q }}is_invalid_pk{{ q }}
+{% endif %}
+{% if loaded_at_col %}
+{%- if not ns.first %},{% endif %}
+{% set ns.first = false %}
+        {{ q }}{{ loaded_at_col }}{{ q }} as _loaded_at
+{% endif %}
+
+    from {% if use_cs %}deduped{% else %}source{% endif %}
+{% if pk_columns %}
+    where {{ q ~ pk_columns[0] ~ q }} is not null
+{% endif %}
+)
+
+select
+{% set out = namespace(first=true) %}
+{% for col in columns %}
+{% if col.name not in exclude_columns or col.name in ['_ab_cdc_cursor', '_ab_cdc_log_file', '_ab_cdc_log_pos'] %}
+{% if col.name == '_ab_cdc_deleted_at' %}
+{# Drop raw AB deleted col; có deleted_at / is_deleted ở cleaned khi có CDC #}
+{% elif col.name == '_ab_cdc_updated_at' %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}cdc_updated_at{{ q }}
+{% elif col.name == '_ab_cdc_log_file' %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}cdc_log_file{{ q }}
+{% elif col.name == '_ab_cdc_log_pos' %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}cdc_log_pos{{ q }}
+{% elif col.name == '_ab_cdc_cursor' %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}{{ col.name }}{{ q }}
+{% elif col.name[0:4] == '_ab_' %}
+{# Drop other _ab_* #}
+{% else %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}{{ rename_map.get(col.name, col.name) if rename_map else col.name }}{{ q }}
+{% endif %}
+{% endif %}
+{% endfor %}
+{% if has_cdc_deleted or (not has_cdc_deleted and has_ab_cdc_updated) %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    is_deleted
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    deleted_at
+{% if not use_cs %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    event_type
+{% endif %}
+{% endif %}
+{% if pk_columns %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    {{ q }}is_invalid_pk{{ q }}
+{% endif %}
+{% if loaded_at_col %}
+{%- if not out.first %},{% endif %}{% set out.first = false %}
+    _loaded_at
+{% endif %}
+from cleaned
+{%- if grain_columns %}
+-- grain: {{ grain_columns | join(', ') }} (PK nghiệp vụ; thêm vào PARTITION BY ingestion dedup trên CDC)
+{%- endif %}

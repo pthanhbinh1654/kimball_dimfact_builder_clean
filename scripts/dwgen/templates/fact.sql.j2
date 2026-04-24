@@ -1,0 +1,499 @@
+-- ============================================================================
+-- FACT: {{ fact_name }}
+-- Kimball: LEFT JOIN dim → COALESCE(sk, -1). System-time join: luôn lọc dim is_current=true và is_deleted=false. Multi-stg + snapshot: row_number theo grain. SK fact: 1 cột grain + không CDC fact = dùng trực tiếp grain; không thì generate_surrogate_key. Legacy CDC: unique_key grain + cdc_log_*.
+-- Grain: {{ grain_description }}
+-- Grain Columns: {{ grain_columns | join(', ') }}
+-- Fact Type: {{ fact_type }}
+{% if is_factless %}-- Factless Fact: dimensions only, no measures{% endif %}
+{% if is_late_arriving %}-- Late Arriving Fact: _is_late_arriving flag{% endif %}
+{% if is_aggregate %}-- Aggregate Fact: pre-aggregated grain{% endif %}
+{% if milestone_dates %}-- Accumulating Snapshot: milestones {{ milestone_dates | join(', ') }}{% endif %}
+{{ '\n' }}-- Source: {{ source_tables | join(', ') }}
+-- ============================================================================
+{% set q = q | default('"') %}
+{% set db_type = db_type | default('postgres') %}
+{% set ts_type = 'datetime' if db_type == 'mysql' else 'timestamp' %}
+{% set txt_type = 'char(512)' if db_type == 'mysql' else 'text' %}
+{% set str_type = 'char(32)' if db_type == 'mysql' else 'varchar' %}
+{% set int_type = 'signed' if db_type == 'mysql' else 'bigint' %}
+{% set nl = '' if db_type == 'mysql' else ' nulls last' %}
+{% set _dbt = (db_type | lower) %}
+{% set _is_pg_like = ('postgres' in _dbt) or ('redshift' in _dbt) %}
+{% set _inc_strategy = incremental_strategy | default('append') | trim %}
+{# Pipeline snapshot (mặc định): ref(stg_*), delete+insert theo grain, không CDC watermark ở fact #}
+{% set _ssp = staging_snapshot_pipeline | default(false) %}
+{% set _use_fact_cdc = incremental and not _ssp %}
+{% set _src_schema = source_schema | default('public') %}
+{# Có cột ngày sự kiện cho join SCD2 theo khoảng [effective, expiry) #}
+{% set _has_evt = (event_date_column | default('') | string | trim) | length > 0 %}
+{# Kimchinam v7 FACT patterns: join_fact vs union_event (cần trước _grain_dedup) #}
+{% set fact_build_pattern = fact_build_pattern | default('join_fact') | lower | trim %}
+{# Multi staging + snapshot: dedup theo grain (1 business key = 1 dòng) trước khi join dim #}
+{% set _multi_stg = source_tables | length > 1 and fact_build_pattern != 'union_event' %}
+{% set _grain_dedup = _ssp and _multi_stg and grain_columns | length > 0 %}
+{# System-time mode: nếu source chính là dim_* thì chỉ lấy current + not deleted #}
+{% set _main_is_dim = (source_tables | length == 1) and (source_tables[0] | string).startswith('dim_') %}
+{% set _driver_is_dim = source_tables and (source_tables[0] | string).startswith('dim_') %}
+{% set event_type_column = event_type_column | default('event_type') | trim %}
+{% set event_type_map = event_type_map | default({}) %}
+
+{# CDC log_file ordering inside config(post_hook) must be PLAIN SQL — không gọi macro dbt trong chuỗi post_hook (Jinja lồng config() sẽ parse sai). Trùng logic với macro cdc_log_file_sort_key trong etl_metadata.sql #}
+{% if db_type == 'mysql' %}
+{% set _cdc_file_ord = "(coalesce(if(trim(coalesce(__w.cdc_log_file, '')) regexp '^[0-9]+$', cast(trim(coalesce(__w.cdc_log_file, '')) as signed), null), cast(nullif(substring_index(trim(coalesce(__w.cdc_log_file, '')), '.', -1), '') as signed), 0))" %}
+{% else %}
+{# Safer default để tránh lỗi parse JIT/ngoặc khi order by trong nested post_hook. #}
+{% set _cdc_file_ord = "__w.cdc_log_file" %}
+{% endif %}
+
+{# ============================================================================
+   FACT CONFIG — SQL-only/stateless execution
+   - No external state tables
+   - Incremental boundary is derived from {{ this }}
+   ============================================================================ #}
+{% if _use_fact_cdc %}
+{{ '{{' }} config(
+    materialized='incremental',
+    incremental_strategy='{{ _inc_strategy }}'
+    ,unique_key=[
+        {% for gc in grain_columns %}'"{{ gc }}"', {% endfor %}'cdc_log_file', 'cdc_log_pos'
+    ]
+) {{ '}}' }}
+{% elif incremental and _ssp %}
+{{ '{{' }} config(
+    materialized='incremental',
+    incremental_strategy='delete+insert',
+    unique_key=[
+        {% for gc in grain_columns %}'"{{ gc }}"'{% if not loop.last %}, {% endif %}{% endfor %}
+    ]
+    {% if _driver_is_dim and grain_columns | length > 0 %}
+    ,post_hook=[
+        '{% if db_type == "mysql" %}delete f from {{ "{{" }} this {{ "}}" }} f left join {% if _ssp %}{{ "{{" }} ref("{% endif %}{{ source_ref_map_latest.get(source_tables[0], "stg_" ~ source_tables[0]) }}{% if _ssp %}") {{ "}}" }}{% endif %} d on {% for gc in grain_columns %}d.{{ q }}{{ gc }}{{ q }} = f.{{ q }}{{ gc }}{{ q }}{% if not loop.last %} and {% endif %}{% endfor %} and coalesce(d.{{ q }}is_current{{ q }}, 0) <> 0 and coalesce(d.{{ q }}is_deleted{{ q }}, 0) = 0 where d.{{ q }}{{ grain_columns[0] }}{{ q }} is null{% else %}delete from {{ "{{" }} this {{ "}}" }} f where not exists (select 1 from {% if _ssp %}{{ "{{" }} ref("{% endif %}{{ source_ref_map_latest.get(source_tables[0], "stg_" ~ source_tables[0]) }}{% if _ssp %}") {{ "}}" }}{% endif %} d where {% for gc in grain_columns %}d.{{ q }}{{ gc }}{{ q }} = f.{{ q }}{{ gc }}{{ q }}{% if not loop.last %} and {% endif %}{% endfor %} and coalesce(d.{{ q }}is_current{{ q }}, false) is true and coalesce(d.{{ q }}is_deleted{{ q }}, false) is not true){% endif %}'
+    ]
+    {% endif %}
+) {{ '}}' }}
+{% elif fact_type == 'accumulating_snapshot' %}
+{{ '{{' }} config(
+    materialized='incremental',
+    unique_key='sk_{{ event_name }}',
+    incremental_strategy='merge',
+    pre_hook=[]
+) {{ '}}' }}
+{% else %}
+{{ '{{' }} config(
+    materialized='{{ materialization | default("table") }}'
+) {{ '}}' }}
+{% endif %}
+
+-- Step 1: Đọc staging {% if _ssp %}model (ref) — snapshot pipeline, không CDC ở fact{% else %}buffer qua source(){% endif %}.
+with
+{% for table in source_tables %}
+{% set _stg_model = source_ref_map_latest.get(table, 'stg_' ~ table) %}
+stg_{{ table }}_buf as (
+    select * from {% if _ssp %}{%- raw %} {{ ref('{% endraw %}{{ _stg_model }}{% raw %}') }}{% endraw %}{% else %}{%- raw %} {{ source('staging', 'stg_{% endraw %}{{ table }}{% raw %}') }}{% endraw %}{% endif %}
+),
+{% endfor %}
+source as (
+{% if source_tables | length == 1 %}
+    {% if fact_columns %}
+    select {% for c in fact_columns %}{% set src_col = ((column_source_expr_map.get(c) if column_source_expr_map else c) or c) %}{{ q }}{{ src_col }}{{ q }} as {{ q }}{{ c }}{{ q }}{% if not loop.last %}, {% endif %}{% endfor %}
+    {% if _use_fact_cdc %}, {{ q }}cdc_log_file{{ q }} as {{ q }}__fact_cdc_log_file{{ q }}, {{ q }}cdc_log_pos{{ q }} as {{ q }}__fact_cdc_log_pos{{ q }}{% endif %}
+    from stg_{{ source_tables[0] }}_buf source
+    {% else %}
+    select *
+    {% if _use_fact_cdc %}, {{ q }}cdc_log_file{{ q }} as {{ q }}__fact_cdc_log_file{{ q }}, {{ q }}cdc_log_pos{{ q }} as {{ q }}__fact_cdc_log_pos{{ q }}{% endif %}
+    from stg_{{ source_tables[0] }}_buf source
+    {% endif %}
+{% elif fact_build_pattern == 'union_event' %}
+    select * from (
+    {% for table in source_tables %}
+        select
+            '{{ event_type_map.get(table, table) }}' as {{ q }}{{ event_type_column }}{{ q }},
+            {% for c in fact_columns %}{% set src_col = ((column_source_expr_map.get(c) if column_source_expr_map else c) or c) %}{{ q }}{{ src_col }}{{ q }} as {{ q }}{{ c }}{{ q }}{% if not loop.last %}, {% endif %}{% endfor %}{% if fact_columns %},{% endif %}
+            {% if _use_fact_cdc %}{{ q }}cdc_log_file{{ q }} as {{ q }}__fact_cdc_log_file{{ q }}, {{ q }}cdc_log_pos{{ q }} as {{ q }}__fact_cdc_log_pos{{ q }}{% else %}null as {{ q }}__fact_cdc_log_file{{ q }}, null as {{ q }}__fact_cdc_log_pos{{ q }}{% endif %}
+        from stg_{{ table }}_buf
+        {% if not loop.last %}
+        union all
+        {% endif %}
+    {% endfor %}
+    ) u
+{% else %}
+    {% if fact_columns %}
+    select
+      {% for c in fact_columns %}
+        {% set src_tbls = (column_source_map.get(c) if column_source_map else []) %}
+        {% set src_tbl = (src_tbls[0] if src_tbls and src_tbls|length > 0 else source_tables[0]) %}
+        {% set src_col = ((column_source_expr_map.get(c) if column_source_expr_map else c) or c) %}
+        {{ src_tbl }}.{{ q }}{{ src_col }}{{ q }} as {{ q }}{{ c }}{{ q }}{% if not loop.last %},{% endif %}
+      {% endfor %}
+    {% else %}
+    select *
+    {% endif %}
+    {% if _use_fact_cdc and incremental_column %}
+        , {{ source_tables[0] }}.{{ q }}{{ incremental_column }}{{ q }} as {{ q }}__fact_incremental_ts{{ q }}
+    {% endif %}
+    {% if _use_fact_cdc %}
+        , {{ source_tables[0] }}.{{ q }}cdc_log_file{{ q }} as {{ q }}__fact_cdc_log_file{{ q }}
+        , {{ source_tables[0] }}.{{ q }}cdc_log_pos{{ q }} as {{ q }}__fact_cdc_log_pos{{ q }}
+    {% endif %}
+    from stg_{{ source_tables[0] }}_buf {{ source_tables[0] }}
+    {% for table in source_tables[1:] %}
+        {% if not loop.first %}{{ '\n' }}        {% endif %}
+        {% set jtype = join_type_map.get(table, 'left') if join_type_map is defined else 'left' %}
+        {% set jtype = jtype if jtype in ['left', 'right', 'inner'] else 'left' %}
+        {% set table_conds = (join_conditions | selectattr('right_table', 'equalto', table) | list) if join_conditions else [] %}
+        {% if table_conds %}
+            {{ jtype }} join stg_{{ table }}_buf {{ table }}
+            on
+            {% for c in table_conds %}
+              {% if c.type == 'constant' %}
+                {{ c.table }}.{{ q }}{{ c.column }}{{ q }} = {{ c.value_sql }}
+              {% else %}
+                {% if (table | string) == 'dim_mon_hoc' and c.left_column == 'effective_date' and c.right_column == 'effective_date' and 'MonHocID_nk' in fact_columns %}
+                {{ c.left_table }}.{{ q }}MonHocID_nk{{ q }} = {{ c.right_table }}.{{ q }}id_nk{{ q }}
+                {% else %}
+                {{ c.left_table }}.{{ q }}{{ c.left_column }}{{ q }} = {{ c.right_table }}.{{ q }}{{ c.right_column }}{{ q }}
+                {% endif %}
+              {% endif %}
+              {% if not loop.last %} and {% endif %}
+            {% endfor %}
+            {% if (table | string).startswith('dim_') %}
+            and {% if db_type == 'mysql' %}coalesce({{ table }}.{{ q }}is_current{{ q }}, 0) <> 0{% else %}coalesce({{ table }}.{{ q }}is_current{{ q }}, false) is true{% endif %}
+            and {% if db_type == 'mysql' %}coalesce({{ table }}.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce({{ table }}.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+            {% endif %}
+        {% elif join_columns %}
+            {{ jtype }} join stg_{{ table }}_buf {{ table }}
+            on {{ join_columns | map('format_join', source_tables[0], table) | join(' and ') }}
+            {% if (table | string).startswith('dim_') %}
+            and {% if db_type == 'mysql' %}coalesce({{ table }}.{{ q }}is_current{{ q }}, 0) <> 0{% else %}coalesce({{ table }}.{{ q }}is_current{{ q }}, false) is true{% endif %}
+            and {% if db_type == 'mysql' %}coalesce({{ table }}.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce({{ table }}.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+            {% endif %}
+        {% else %}
+            left join stg_{{ table }}_buf {{ table }}
+                on false  -- thiếu điều kiện join; không dùng cross join trên fact
+        {% endif %}
+    {% endfor %}
+{% endif %}
+{% set _f_alias = 'u' if fact_build_pattern == 'union_event' else ('source' if source_tables | length == 1 else source_tables[0]) %}
+{# Bắt buộc tách token: trim_blocks có thể dính ... is not true + where → truewhere #}
+{% if exclude_is_deleted | default(true) %}
+{{ '\n' }}    where coalesce({{ _f_alias }}.{{ q }}is_deleted{{ q }}, false) = false
+{% endif %}
+{% if _main_is_dim or (_driver_is_dim and source_tables | length > 1) %}
+{% if exclude_is_deleted | default(true) %}{{ '\n' }}    and {% else %}{{ '\n' }}    where {% endif %}{% if db_type == 'mysql' %}coalesce({{ _f_alias }}.{{ q }}is_current{{ q }}, 0) <> 0{% else %}coalesce({{ _f_alias }}.{{ q }}is_current{{ q }}, false) is true{% endif %}
+{% endif %}
+{% if _use_fact_cdc %}
+    {% raw %}{% if is_incremental() and not var('dimfact_fact_disable_cdc_watermark', true) %}{% endraw %}
+    {% set _inc_src_alias = _f_alias %}
+    {% set _inc_file_ref = _inc_src_alias ~ '.' ~ q ~ ('__fact_cdc_log_file' if fact_build_pattern == 'union_event' else 'cdc_log_file') ~ q %}
+    {% set _inc_pos_ref = _inc_src_alias ~ '.' ~ q ~ ('__fact_cdc_log_pos' if fact_build_pattern == 'union_event' else 'cdc_log_pos') ~ q %}
+    {% if exclude_is_deleted | default(true) %}and{% else %}where{% endif %}
+    (
+{# Lexicographic: src > last committed row (file then pos). Không dùng (max file, max pos) như một tuple. #}
+{% if db_type == 'mysql' %}
+      coalesce(
+        if(trim(coalesce({{ _inc_file_ref }}, '')) regexp '^[0-9]+$', cast(trim(coalesce({{ _inc_file_ref }}, '')) as signed), null),
+        cast(nullif(substring_index(trim(coalesce({{ _inc_file_ref }}, '')), '.', -1), '') as signed),
+        0
+      )
+      > (
+        select coalesce(max(coalesce(
+          if(trim(coalesce(__w.{{ q }}cdc_log_file{{ q }}, '')) regexp '^[0-9]+$', cast(trim(coalesce(__w.{{ q }}cdc_log_file{{ q }}, '')) as signed), null),
+          cast(nullif(substring_index(trim(coalesce(__w.{{ q }}cdc_log_file{{ q }}, '')), '.', -1), '') as signed),
+          0
+        )), 0)
+        from {% raw %}{{ this }}{% endraw %} __w
+      )
+      or (
+        coalesce(
+          if(trim(coalesce({{ _inc_file_ref }}, '')) regexp '^[0-9]+$', cast(trim(coalesce({{ _inc_file_ref }}, '')) as signed), null),
+          cast(nullif(substring_index(trim(coalesce({{ _inc_file_ref }}, '')), '.', -1), '') as signed),
+          0
+        )
+        = (
+          select coalesce(max(coalesce(
+            if(trim(coalesce(__w2.{{ q }}cdc_log_file{{ q }}, '')) regexp '^[0-9]+$', cast(trim(coalesce(__w2.{{ q }}cdc_log_file{{ q }}, '')) as signed), null),
+            cast(nullif(substring_index(trim(coalesce(__w2.{{ q }}cdc_log_file{{ q }}, '')), '.', -1), '') as signed),
+            0
+          )), 0)
+          from {% raw %}{{ this }}{% endraw %} __w2
+        )
+        and cast({{ _inc_pos_ref }} as signed) > (
+          select coalesce(max(cast(__w3.{{ q }}cdc_log_pos{{ q }} as signed)), 0)
+          from {% raw %}{{ this }}{% endraw %} __w3
+          where coalesce(
+            if(trim(coalesce(__w3.{{ q }}cdc_log_file{{ q }}, '')) regexp '^[0-9]+$', cast(trim(coalesce(__w3.{{ q }}cdc_log_file{{ q }}, '')) as signed), null),
+            cast(nullif(substring_index(trim(coalesce(__w3.{{ q }}cdc_log_file{{ q }}, '')), '.', -1), '') as signed),
+            0
+          ) = (
+            select coalesce(max(coalesce(
+              if(trim(coalesce(__w4.{{ q }}cdc_log_file{{ q }}, '')) regexp '^[0-9]+$', cast(trim(coalesce(__w4.{{ q }}cdc_log_file{{ q }}, '')) as signed), null),
+              cast(nullif(substring_index(trim(coalesce(__w4.{{ q }}cdc_log_file{{ q }}, '')), '.', -1), '') as signed),
+              0
+            )), 0)
+            from {% raw %}{{ this }}{% endraw %} __w4
+          )
+        )
+      )
+{% else %}
+      coalesce(
+        case
+          when trim(both from coalesce({{ _inc_file_ref }}::text, '')) ~ '^[0-9]+$'
+          then trim(both from coalesce({{ _inc_file_ref }}::text, ''))::bigint
+          else null::bigint
+        end,
+        nullif(substring(trim(both from coalesce({{ _inc_file_ref }}::text, '')) from '([0-9]+)$'), '')::bigint,
+        0::bigint
+      )
+      > (
+        select coalesce(max(
+          coalesce(
+            case
+              when trim(both from coalesce(__w.{{ q }}cdc_log_file{{ q }}::text, '')) ~ '^[0-9]+$'
+              then trim(both from coalesce(__w.{{ q }}cdc_log_file{{ q }}::text, ''))::bigint
+              else null::bigint
+            end,
+            nullif(substring(trim(both from coalesce(__w.{{ q }}cdc_log_file{{ q }}::text, '')) from '([0-9]+)$'), '')::bigint,
+            0::bigint
+          )
+        ), 0::bigint)
+        from {% raw %}{{ this }}{% endraw %} __w
+      )
+      or (
+        coalesce(
+          case
+            when trim(both from coalesce({{ _inc_file_ref }}::text, '')) ~ '^[0-9]+$'
+            then trim(both from coalesce({{ _inc_file_ref }}::text, ''))::bigint
+            else null::bigint
+          end,
+          nullif(substring(trim(both from coalesce({{ _inc_file_ref }}::text, '')) from '([0-9]+)$'), '')::bigint,
+          0::bigint
+        )
+        = (
+          select coalesce(max(
+            coalesce(
+              case
+                when trim(both from coalesce(__w2.{{ q }}cdc_log_file{{ q }}::text, '')) ~ '^[0-9]+$'
+                then trim(both from coalesce(__w2.{{ q }}cdc_log_file{{ q }}::text, ''))::bigint
+                else null::bigint
+              end,
+              nullif(substring(trim(both from coalesce(__w2.{{ q }}cdc_log_file{{ q }}::text, '')) from '([0-9]+)$'), '')::bigint,
+              0::bigint
+            )
+          ), 0::bigint)
+          from {% raw %}{{ this }}{% endraw %} __w2
+        )
+        and cast({{ _inc_pos_ref }} as bigint) > (
+          select coalesce(max(cast(__w3.{{ q }}cdc_log_pos{{ q }} as bigint)), 0::bigint)
+          from {% raw %}{{ this }}{% endraw %} __w3
+          where coalesce(
+            case
+              when trim(both from coalesce(__w3.{{ q }}cdc_log_file{{ q }}::text, '')) ~ '^[0-9]+$'
+              then trim(both from coalesce(__w3.{{ q }}cdc_log_file{{ q }}::text, ''))::bigint
+              else null::bigint
+            end,
+            nullif(substring(trim(both from coalesce(__w3.{{ q }}cdc_log_file{{ q }}::text, '')) from '([0-9]+)$'), '')::bigint,
+            0::bigint
+          ) = (
+            select coalesce(max(
+              coalesce(
+                case
+                  when trim(both from coalesce(__w4.{{ q }}cdc_log_file{{ q }}::text, '')) ~ '^[0-9]+$'
+                  then trim(both from coalesce(__w4.{{ q }}cdc_log_file{{ q }}::text, ''))::bigint
+                  else null::bigint
+                end,
+                nullif(substring(trim(both from coalesce(__w4.{{ q }}cdc_log_file{{ q }}::text, '')) from '([0-9]+)$'), '')::bigint,
+                0::bigint
+              )
+            ), 0::bigint)
+            from {% raw %}{{ this }}{% endraw %} __w4
+          )
+        )
+      )
+{% endif %}
+    )
+    {% raw %}{% endif %}{% endraw %}
+{% endif %}
+),
+
+{% if _grain_dedup %}
+-- Grain protection: nhiều bảng staging có thể tạo >1 dòng / grain — giữ 1 dòng (ưu tiên ngày sự kiện / watermark).
+grain_dedup_rn as (
+    select
+        source.*,
+        row_number() over (
+            partition by {% for gc in grain_columns %}source.{{ q }}{{ gc }}{{ q }}{% if not loop.last %}, {% endif %}{% endfor %}
+            order by
+            {% if 'cdc_updated_at' in fact_columns %}
+                source.{{ q }}cdc_updated_at{{ q }} desc{{ nl }}
+            {% elif _has_evt %}
+                source.{{ q }}{{ event_date_column }}{{ q }} desc{{ nl }}
+            {% elif incremental_column | default('') | string | trim %}
+                source.{{ q }}{{ incremental_column }}{{ q }} desc{{ nl }}
+            {% else %}
+                {% for gc in grain_columns %}source.{{ q }}{{ gc }}{{ q }} desc{{ nl }}{% if not loop.last %}, {% endif %}{% endfor %}
+            {% endif %}
+        ) as _grain_rn
+    from source
+),
+grain_filtered as (
+    select * from grain_dedup_rn
+    where _grain_rn = 1
+),
+{% endif %}
+{% set _fact_base = 'grain_filtered' if _grain_dedup else 'source' %}
+
+{% if is_aggregate %}
+-- Step 2 (Aggregate): GROUP BY pre-aggregation
+aggregated as (
+    select
+{% for gc in aggregate_group_by %}
+        source.{{ q }}{{ gc }}{{ q }},
+{% endfor %}
+{% for af in aggregate_functions %}
+        {{ af.function }}(source.{{ q }}{{ af.column }}{{ q }}) as {{ q }}{{ af.alias | default(af.function|lower ~ '_' ~ af.column) }}{{ q }}{% if not loop.last %},{% endif %}
+{% endfor %}
+    from {{ _fact_base }} source
+    group by {% for gc in aggregate_group_by %}source.{{ q }}{{ gc }}{{ q }}{% if not loop.last %}, {% endif %}{% endfor %}
+),
+{% endif %}
+
+-- Step {% if is_aggregate %}3{% else %}2{% endif %}: Join with Dimensions to get Surrogate Keys
+joined as (
+    select
+        {% set q_sk = q ~ (fact_sk_column | default('sk_fact_' ~ (event_name | replace('dim_', '') | replace('fact_', '')))) ~ q %}
+        {% if (grain_columns | length) == 1 and not _use_fact_cdc %}
+        source.{{ q }}{{ grain_columns[0] }}{{ q }} as {{ q_sk }},
+        {% else %}
+        {% raw %}{{ dbt_utils.generate_surrogate_key([{% endraw %}{% for gc in grain_columns %}'source.{{ q }}{{ gc }}{{ q }}'{% if not loop.last %}, {% endif %}{% endfor %}{% if _use_fact_cdc %}{% if grain_columns %}, {% endif %}'source.{{ q }}__fact_cdc_log_file{{ q }}', 'source.{{ q }}__fact_cdc_log_pos{{ q }}'{% endif %}{% raw %}]) }}{% endraw %} as {{ q_sk }},
+        {% endif %}
+
+{% if dimension_lookups %}
+{% for lookup in dimension_lookups %}
+{% set entity = lookup.dim_name | replace('dim_', '') %}
+{% set dim_sk_col = lookup.get('dim_sk_column') or ('sk_' ~ entity) %}
+    coalesce(
+      {{ lookup.dim_name }}.{{ q }}{{ dim_sk_col }}{{ q }},
+      {% if lookup.sk_strategy in ['sequence', 'identity'] %}
+        cast(-1 as bigint)
+      {% elif lookup.sk_strategy == 'uuid' %}
+        cast('00000000-0000-0000-0000-000000000000' as uuid)
+      {% else %}
+        cast('ffffffffffffffffffffffffffffffff' as varchar)
+      {% endif %}
+    ) as {{ entity }}_sk{% if not (loop.last and not grain_columns and not degenerate_dims and not measures and not milestone_dates) %},{% endif %}
+
+{% endfor %}
+{% endif %}
+
+{% if milestone_dates %}
+{# Accumulating Snapshot: multiple milestone date FKs #}
+{% for md in milestone_dates %}
+        source.{{ q }}{{ md }}{{ q }} as {{ q }}{{ md }}{{ q }},
+{% endfor %}
+{% endif %}
+
+{% if grain_columns %}
+{% for gc in grain_columns %}
+        {% if gc.startswith('sk_') %}
+        coalesce(source.{{ q }}{{ gc }}{{ q }}, cast('ffffffffffffffffffffffffffffffff' as {{ str_type }})) as {{ q }}{{ gc }}{{ q }},
+        {% elif gc.endswith('_nk') %}
+        coalesce(source.{{ q }}{{ gc }}{{ q }}, cast(-1 as {{ int_type }})) as {{ q }}{{ gc }}{{ q }},
+        {% else %}
+        source.{{ q }}{{ gc }}{{ q }},
+        {% endif %}
+
+{% endfor %}
+{% endif %}
+
+{% if fact_build_pattern == 'union_event' and event_type_column and (event_type_column not in (degenerate_dims | default([]))) %}
+        source.{{ q }}{{ event_type_column }}{{ q }},
+{% endif %}
+
+{% if degenerate_dims %}
+{% for dd in degenerate_dims %}
+        {% if dd.startswith('sk_') %}
+        coalesce(source.{{ q }}{{ dd }}{{ q }}, cast('ffffffffffffffffffffffffffffffff' as {{ str_type }})) as {{ q }}{{ dd }}{{ q }},
+        {% elif dd.endswith('_nk') %}
+        coalesce(source.{{ q }}{{ dd }}{{ q }}, cast(-1 as {{ int_type }})) as {{ q }}{{ dd }}{{ q }},
+        {% else %}
+        source.{{ q }}{{ dd }}{{ q }} as {{ q }}{{ dd }}{{ q }},
+        {% endif %}
+
+{% endfor %}
+{% endif %}
+
+{% if not is_factless %}
+{% if measures %}
+{% for m in measures %}
+        -- [{{ m.additivity }}] {{ m.column }}
+        coalesce(source.{{ q }}{{ m.column }}{{ q }}, 0) as {{ q }}{{ m.column }}{{ q }},
+
+{% endfor %}
+{% endif %}
+{% endif %}
+
+{% if _use_fact_cdc and incremental_column and (incremental_column not in (grain_columns | default([]))) and (incremental_column not in (degenerate_dims | default([]))) and (incremental_column not in ((measures | default([])) | map(attribute='column') | list)) and (incremental_column != event_type_column) %}
+        {% if source_tables | length > 1 and fact_build_pattern != 'union_event' %}
+        source.{{ q }}__fact_incremental_ts{{ q }} as {{ q }}{{ incremental_column }}{{ q }},
+        {% else %}
+        source.{{ q }}{{ incremental_column }}{{ q }},
+        {% endif %}
+{% endif %}
+{% if _use_fact_cdc %}
+        source.{{ q }}__fact_cdc_log_file{{ q }} as {{ q }}cdc_log_file{{ q }},
+        source.{{ q }}__fact_cdc_log_pos{{ q }} as {{ q }}cdc_log_pos{{ q }},
+{% endif %}
+
+{% if is_late_arriving %}
+        -- Late Arriving Fact flag
+    case when {% for lookup in dimension_lookups %}{% set entity = lookup.dim_name | replace('dim_', '') %}{% set dim_sk_col = lookup.get('dim_sk_column') or ('sk_' ~ entity) %}{{ lookup.dim_name }}.{{ q }}{{ dim_sk_col }}{{ q }} is null{% if not loop.last %} or {% endif %}{% endfor %} then true else false end as _is_late_arriving,
+{% endif %}
+
+        current_timestamp as _ingestion_ts
+
+    from {% if is_aggregate %}aggregated{% else %}{{ _fact_base }}{% endif %} source
+{% if dimension_lookups %}
+{% for lookup in dimension_lookups %}
+{% set entity = lookup.dim_name | replace('dim_', '') %}
+{% set _lk_scd2_raw = lookup.get('is_scd2', true) %}
+{% set is_scd2 = not (_lk_scd2_raw is sameas false or (_lk_scd2_raw | string | lower) == 'false' or _lk_scd2_raw == 0) %}
+{% set fact_col = lookup.source_column or lookup.natural_key %}
+{% set lk_join_type = lookup.get('join_type', 'left') | lower %}
+{% set lk_join_type = lk_join_type if lk_join_type in ['left', 'right', 'inner'] else 'left' %}
+{% set dim_schema = lookup.get('dim_schema') or dimension_schema | default('public') %}
+{% set dim_join_col = lookup.get('dim_lookup_column') %}
+{% if not dim_join_col %}
+{% set nk = lookup.natural_key or '' %}
+{% set dim_join_col = nk if nk.endswith('_nk') else nk ~ '_nk' %}
+{% endif %}
+    {{ lk_join_type }} join {{ q }}{{ dim_schema }}{{ q }}.{{ q }}{{ lookup.dim_name }}{{ q }} {{ lookup.dim_name }}
+    on coalesce(cast(source.{{ q }}{{ fact_col }}{{ q }} as {{ txt_type }}), '-1')
+       = coalesce(cast({{ lookup.dim_name }}.{{ q }}{{ dim_join_col }}{{ q }} as {{ txt_type }}), '-1')
+{# System-time join: luôn lấy current dimension, và loại bản ghi deleted. #}
+        and {% if db_type == 'mysql' %}coalesce({{ lookup.dim_name }}.{{ q }}is_current{{ q }}, 0) <> 0{% else %}coalesce({{ lookup.dim_name }}.{{ q }}is_current{{ q }}, false) is true{% endif %}
+        and {% if db_type == 'mysql' %}coalesce({{ lookup.dim_name }}.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce({{ lookup.dim_name }}.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+{% endfor %}
+{% endif %}
+
+{% if bridge_fks %}
+{# Multi-valued Dimension FK: JOIN through bridge table #}
+{% for bfk in bridge_fks %}
+    left join {%- raw %} {{ ref('{% endraw %}{{ bfk.bridge_table }}{% raw %}') }}{% endraw %} {{ bfk.bridge_table }}
+        on source.{{ q }}{{ bfk.source_key }}{{ q }} = {{ bfk.bridge_table }}.{{ q }}{{ bfk.bridge_key }}{{ q }}
+{% endfor %}
+{% endif %}
+{% if dimension_lookups %}
+    where 1=1
+{% for lookup in dimension_lookups %}
+{% set entity = lookup.dim_name | replace('dim_', '') %}
+{% set dim_sk_col = lookup.get('dim_sk_column') or ('sk_' ~ entity) %}
+{% set _lk_sk_strategy = lookup.get('sk_strategy', 'hash') %}
+{% if _lk_sk_strategy == 'hash' %}
+      and coalesce({{ lookup.dim_name }}.{{ q }}{{ dim_sk_col }}{{ q }}, cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}))
+          <> cast('ffffffffffffffffffffffffffffffff' as {{ str_type }})
+{% endif %}
+{% endfor %}
+{% endif %}
+)
+
+select * from joined

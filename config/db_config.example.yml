@@ -1,0 +1,65 @@
+# Dimfact – Cấu hình kết nối (TEMPLATE)
+# Sao chép file này thành db_config.yml rồi điền thông tin thật:
+#   cp config/db_config.example.yml config/db_config.yml
+
+# ===========================================================================
+# MySQL / MariaDB
+# ===========================================================================
+# Lưu ý về MySQL:
+#   MySQL KHÔNG có khái niệm "schema" tách biệt như PostgreSQL.
+#   Trong MySQL, "database" chính là "schema" (đồng nhất nhau).
+#   • database    : MySQL database chứa model dbt (bảng đích đến sau khi chạy)
+#   • source_schema: MySQL database chứa bảng raw/staging (nguồn dữ liệu)
+#     Bỏ trống nếu nguồn và đích dùng chung 1 database.
+#   Sau khi kết nối, bạn có thể chọn source/target database linh hoạt trên UI.
+# ---------------------------------------------------------------------------
+# db:
+#   type: mysql
+#   host: 192.168.1.100     # Địa chỉ MySQL server
+#   port: 3306
+#   user: myuser
+#   password: mypassword
+#   database: dw_db         # Database đích (chứa model dbt được sinh ra)
+#   source_schema: raw_db   # Database nguồn (chứa bảng raw)
+#                           # Bỏ trống → tự dùng giá trị "database" ở trên
+
+# ===========================================================================
+# PostgreSQL (Kimball)
+# ===========================================================================
+# Lưu ý về PostgreSQL:
+#   PostgreSQL phân cấp: Server > Database > Schema > Table
+#   Một database có thể chứa nhiều schema (namespace).
+#   • database    : Tên PostgreSQL database (cần kết nối trước)
+#   • schema      : Schema đích chứa model dbt (vd: dw, public, dwh)
+#   • source_schema: Schema nguồn chứa bảng raw (vd: raw, staging, src)
+#   Sau khi kết nối, bạn có thể chọn source/target schema linh hoạt trên UI.
+# ---------------------------------------------------------------------------
+# db:
+#   type: postgres
+#   host: 192.168.1.100
+#   port: 5432
+#   user: myuser
+#   password: mypassword
+#   database: data_warehouse  # Tên PostgreSQL database
+#   schema: dw                # Schema đích (chứa bảng dim/fact)
+#   source_schema: raw        # Schema nguồn (chứa bảng raw)
+
+# ===========================================================================
+# SQL Server
+# ===========================================================================
+# Lưu ý về SQL Server:
+#   SQL Server có Database và Schema tương tự PostgreSQL.
+#   Schema mặc định trong SQL Server là "dbo" (database owner).
+#   • database    : Tên SQL Server database
+#   • schema      : Schema đích (thường là "dbo")
+#   • source_schema: Schema nguồn (bỏ trống nếu cùng schema với đích)
+# ---------------------------------------------------------------------------
+# db:
+#   type: sqlserver
+#   host: 192.168.1.100
+#   port: 1433
+#   user: sa
+#   password: mypassword
+#   database: DataWarehouse
+#   schema: dbo             # Schema đích (mặc định: dbo)
+#   source_schema: raw      # Schema nguồn (bỏ trống nếu cùng schema)

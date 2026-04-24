@@ -1,0 +1,1 @@
+# DWGen Validation Rules

@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# dbt artifacts/runtime
+target/
+logs/
+dbt_packages/
+dbt_modules/
+.dbt/
+
+# Node/Vite artifacts
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Local IDE/OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local runtime/config secrets
+config/db_config.yml
+config/dimfact_project.json
+config/metadata_store.json
+config/schema_snapshot.json
+config/model_registry.json
+config/metrics_registry.json
+
+# Secret-like files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crt
+*.cer
+id_rsa
+id_rsa.pub
+
+# Misc local outputs
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+.pipeline.lock
+*.zip
+crash/
+temp/
