@@ -31,16 +31,16 @@ Khi nạp dữ liệu CDC vào PostgreSQL hoặc MySQL, các bảng thô chưa �
 
 ```mermaid
 flowchart TD
-    A[Bảng Raw CDC\nAirbyte / Fivetran / DBMS] -->|Đọc Cấu Trúc CSDL| B[Động Cơ Sinh Code Dimfact\nweb / CLI / dwgen]
-    B -->|Sinh Model dbt| C[Model dbt\nmodels/staging, dimensions, facts]
+    A["Bảng Raw CDC<br/>(Airbyte / Fivetran / DBMS)"] -->|Đọc Cấu Trúc CSDL| B["Động Cơ Sinh Code Dimfact<br/>(Web UI / CLI / dwgen)"]
+    B -->|Sinh Model dbt| C["Model dbt<br/>(models/staging, dimensions, facts)"]
     
-    subgraph Execution Pipeline [scripts/run_pipeline_cli.sh]
-        D[Giai Đoạn Staging\nstg_*.sql] -->|staging_schema| E[Giai Đoạn Dimension\ndim_*.sql / SCD2]
-        E -->|dim_schema| F[Giai Đoạn Fact\nfact_*.sql]
-        F -->|fact_schema| G[Tùy Chọn Dọn Dẹp\n--cleanup base tables]
+    subgraph Pipeline ["Execution Pipeline (scripts/run_pipeline_cli.sh)"]
+        D["Giai Đoạn Staging<br/>stg_*.sql"] -->|staging_schema| E["Giai Đoạn Dimension<br/>dim_*.sql / SCD2"]
+        E -->|dim_schema| F["Giai Đoạn Fact<br/>fact_*.sql"]
+        F -->|fact_schema| G["Tùy Chọn Dọn Dẹp<br/>--cleanup base tables"]
     end
     
-    C --> Execution Pipeline
+    C --> D
     E -.->|insert_unknown_member| F
     F -.->|fact_reprocess_queue| E
 

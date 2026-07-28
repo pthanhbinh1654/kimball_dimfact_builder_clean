@@ -31,16 +31,16 @@ When ingesting CDC tables into PostgreSQL or MySQL, raw tables are un-modeled, n
 
 ```mermaid
 flowchart TD
-    A[Raw CDC Tables\nAirbyte / Fivetran / DBMS] -->|Schema Introspection| B[Dimfact Generator Engine\nweb / CLI / dwgen]
-    B -->|Generates Models| C[dbt Models\nmodels/staging, dimensions, facts]
+    A["Raw CDC Tables<br/>(Airbyte / Fivetran / DBMS)"] -->|Schema Introspection| B["Dimfact Generator Engine<br/>(Web UI / CLI / dwgen)"]
+    B -->|Generates Models| C["dbt Models<br/>(models/staging, dimensions, facts)"]
     
-    subgraph Execution Pipeline [scripts/run_pipeline_cli.sh]
-        D[Staging Stage\nstg_*.sql] -->|staging_schema| E[Dimension Stage\ndim_*.sql / SCD2]
-        E -->|dim_schema| F[Fact Stage\nfact_*.sql]
-        F -->|fact_schema| G[Optional Cleanup\n--cleanup base tables]
+    subgraph Pipeline ["Execution Pipeline (scripts/run_pipeline_cli.sh)"]
+        D["Staging Stage<br/>stg_*.sql"] -->|staging_schema| E["Dimension Stage<br/>dim_*.sql / SCD2"]
+        E -->|dim_schema| F["Fact Stage<br/>fact_*.sql"]
+        F -->|fact_schema| G["Optional Cleanup<br/>--cleanup base tables"]
     end
     
-    C --> Execution Pipeline
+    C --> D
     E -.->|insert_unknown_member| F
     F -.->|fact_reprocess_queue| E
 
@@ -77,7 +77,7 @@ flowchart TD
 
 ---
 
-## � Project Structure
+## 📂 Project Structure
 
 ```
 kimball_dimfact_builder_clean/
@@ -167,7 +167,7 @@ dbt debug
 
 ---
 
-## �️ Management Dashboard & Web UI
+## 🖥️ Management Dashboard & Web UI
 
 | Tab / View | Key Functionality |
 |---|---|
@@ -245,7 +245,7 @@ RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Run dbt debug check af
 
 ---
 
-## � Data Integrity & Kimball Guarantees
+## 🔒 Data Integrity & Kimball Guarantees
 
 1. **Deterministic Surrogate Keys**: Generates MD5 hash-based surrogate keys (`safe_surrogate_key.sql`) to prevent key collisions across environments.
 2. **Orphan Fact Protection**: Inserts unknown member placeholder rows (`-1` / `Unknown`) to ensure fact records retain referential integrity even when dimensions are missing.
@@ -272,7 +272,7 @@ RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Run dbt debug check af
 
 ---
 
-## � License
+## 📝 License
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
