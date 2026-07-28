@@ -1,42 +1,71 @@
-# Dimfact — Tự Động Hóa Xây Dựng & Vận Hành Kho Dữ Liệu Kimball
+# Dimfact 🧱📊
 
-[![dbt](https://img.shields.io/badge/dbt-core-orange.svg)](https://www.getdbt.com/)
-[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
-[![React](https://img.shields.io/badge/react-18-61dafb.svg)](https://reactjs.org/)
-[![Flask](https://img.shields.io/badge/flask-2.0+-green.svg)](https://flask.palletsprojects.com/)
+> **Tự Động Hóa Xây Dựng & Vận Hành Kho Dữ Liệu Kimball (v1.0.0)** – Động Cơ Sinh Code & Điều Phối Pipeline ETL/ELT Từ CDC Sang Mô Hình Hình Sao Star Schema
 
-**Dimfact** (`kimball_dimfact_builder_clean`) là hệ thống tự động hóa xây dựng Kho dữ liệu (Data Warehouse) theo chuẩn mô hình Kimball và điều phối pipeline ETL/ELT. Công cụ chuyển đổi dữ liệu thô Change Data Capture (CDC) từ các nguồn dữ liệu (Airbyte, Fivetran, hoặc CDC trực tiếp từ CSDL) sang mô hình hình sao **Staging -> Dimension -> Fact** thông qua giao diện **Web Dashboard UI** và công cụ **CLI/dbt Runner**.
+[🇬🇧 English Version](README.md) | [🇻🇳 Tiếng Việt](README.vi.md)
 
----
-
-## ❓ Dimfact Giải Quyết Vấn Đề Gì?
-
-Khi xây dựng Kho dữ liệu hiện đại, dữ liệu thô CDC được nạp từ các cơ sở dữ liệu nguồn (PostgreSQL, MySQL, SQL Server) vào Data Warehouse chưa được chuẩn hóa, chứa nhiều thông tin nhiễu của hệ thống (Airbyte metadata, CDC flags) và rất khó truy vấn báo cáo trực tiếp.
-
-Các Kỹ sư dữ liệu (Data Engineer) thường mất nhiều tuần để viết code SQL lặp đi lặp lại cho:
-- Làm sạch dữ liệu thô JSON và tạo các view staging (`stg_*`)
-- Tự viết logic sinh surrogate key và xử lý biến động dữ liệu theo thời gian (SCD Type 1 & Type 2)
-- Xử lý các bản ghi Fact mồ côi (orphan facts), xóa mềm (soft delete) và quản lý watermark nạp tăng tiến (`dim_*` & `fact_*`)
-- Viết các script điều phối, cơ chế khóa tiến trình (lock file) và dọn dẹp bảng tạm.
-
-**Dimfact tự động hóa toàn bộ quy trình này chỉ trong vài phút.** Bằng giao diện trực quan Web UI hoặc công cụ CLI, Dimfact tự động đọc cấu trúc CSDL nguồn, sinh các SQL model dbt chuẩn hóa và thực thi pipeline tự động.
+[![dbt](https://img.shields.io/badge/dbt-core-orange?logo=dbt)](https://www.getdbt.com/)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org/)
+[![React](https://img.shields.io/badge/React-18-61dafb?logo=react)](https://reactjs.org/)
+[![Flask](https://img.shields.io/badge/Flask-2.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
+[![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ---
 
-## 🌟 Tính Năng & Năng Lực Chính
+## 📌 Giới Thiệu Overview
 
-- 🎨 **Thiết Kế Kho Dữ Liệu Trực Quan (Web Dashboard UI)**: Kết nối CSDL PostgreSQL/MySQL, duyệt danh sách bảng thô, chọn PK/FK/Attribute/Measure, chọn SCD Type 1 hoặc Type 2, và sinh dbt model tự động chỉ với 1 cú click.
-- ⚡ **Động Cơ Sinh Code DW Tự Động (`dwgen`)**: Công cụ Python tự động sinh các dbt model SQL chuẩn sản xuất:
+**Dimfact** (`kimball_dimfact_builder_clean`) là hệ thống tự động hóa xây dựng Kho dữ liệu (Data Warehouse) chuẩn mô hình Kimball và điều phối pipeline ETL/ELT. Công cụ chuyển đổi dữ liệu thô Change Data Capture (CDC) từ các nguồn dữ liệu (Airbyte, Fivetran, hoặc CDC trực tiếp từ CSDL) sang mô hình hình sao **Staging -> Dimension -> Fact** thông qua giao diện **Web Dashboard UI** và công cụ **dbt CLI Orchestrator**.
+
+### ❓ Dimfact Giải Quyết Vấn Đề Gì?
+Khi nạp dữ liệu CDC vào PostgreSQL hoặc MySQL, các bảng thô chưa được chuẩn hóa, chứa nhiều thông tin nhiễu của hệ thống (`_airbyte_*`, `_cdc_*`) và rất khó truy vấn báo cáo trực tiếp. Kỹ sư dữ liệu (Data Engineer) thường mất nhiều tuần để viết code SQL lặp đi lặp lại cho:
+- Làm sạch dữ liệu thô JSON và tạo các view staging (`stg_*`).
+- Sinh khóa thay thế (surrogate key) và theo dõi biến động dữ liệu theo thời gian (SCD Type 1 & Type 2).
+- Quản lý các bản ghi Fact mồ côi (orphan facts), xóa mềm (soft delete) và nạp tăng tiến watermark (`dim_*` & `fact_*`).
+- Viết script điều phối, cơ chế khóa tiến trình (lock file) và dọn dẹp bảng tạm.
+
+**Dimfact tự động hóa toàn bộ quy trình này chỉ trong vài phút** thông qua giao diện Web trực quan hoặc công cụ CLI.
+
+---
+
+## 🏗️ Kiến Trúc Hệ Thống System Architecture
+
+```mermaid
+flowchart TD
+    A[Bảng Raw CDC\nAirbyte / Fivetran / DBMS] -->|Đọc Cấu Trúc CSDL| B[Động Cơ Sinh Code Dimfact\nweb / CLI / dwgen]
+    B -->|Sinh Model dbt| C[Model dbt\nmodels/staging, dimensions, facts]
+    
+    subgraph Execution Pipeline [scripts/run_pipeline_cli.sh]
+        D[Giai Đoạn Staging\nstg_*.sql] -->|staging_schema| E[Giai Đoạn Dimension\ndim_*.sql / SCD2]
+        E -->|dim_schema| F[Giai Đoạn Fact\nfact_*.sql]
+        F -->|fact_schema| G[Tùy Chọn Dọn Dẹp\n--cleanup base tables]
+    end
+    
+    C --> Execution Pipeline
+    E -.->|insert_unknown_member| F
+    F -.->|fact_reprocess_queue| E
+
+    style A fill:#0078D4,color:#fff
+    style B fill:#1565c0,color:#fff
+    style C fill:#68217a,color:#fff
+    style G fill:#2e7d32,color:#fff
+```
+
+---
+
+## 🌟 Tính Năng Nổi Bật Key Capabilities
+
+- 🎨 **Thiết Kế Kho Dữ Liệu Trực Quan (Web Dashboard UI)**: Duyệt danh sách bảng thô, chọn PK/FK/Attribute/Measure, chọn SCD Type 1 hoặc Type 2, và sinh dbt model tự động chỉ với 1 cú click.
+- ⚡ **Động Cơ Sinh Code DW Tự Động (`dwgen`)**: Động cơ Python tự động sinh các dbt model SQL chuẩn sản xuất:
   - **Staging (`stg_*.sql`)**: Trích xuất cột dữ liệu và làm sạch metadata CDC.
-  - **Dimensions (`dim_*.sql`)**: Xử lý natural key, surrogate key và theo dõi biến động dữ liệu SCD Type 1 hoặc SCD Type 2 (`valid_from`, `valid_to`, `is_current`).
-  - **Facts (`fact_*.sql`)**: Ánh xạ khóa ngoại sang khóa thay thế (surrogate key) của Dimension, hỗ trợ degenerate dimensions và tính toán chỉ số tích hợp.
-- 🛡️ **Thư Thư Viện Macro Kimball Chuyên Dụng**:
+  - **Dimensions (`dim_*.sql`)**: Quản lý natural key, surrogate key và theo dõi biến động dữ liệu SCD Type 1 hoặc SCD Type 2 (`valid_from`, `valid_to`, `is_current`).
+  - **Facts (`fact_*.sql`)**: Ánh xạ khóa ngoại sang surrogate key của Dimension, hỗ trợ degenerate dimensions và tính toán chỉ số tích hợp.
+- 🛡️ **Thư Viện Macro Kimball Chuyên Dụng**:
   - `safe_surrogate_key.sql` & `normalized_hash_diff.sql`: Hash dữ liệu nhất quán giữa các CSDL.
   - `insert_unknown_member.sql`: Tự động tạo bản ghi Unknown Member cho các bản ghi Fact mồ côi.
-  - `full_refresh_scd2_guard.sql`: Bảo vệ dữ liệu lịch sử SCD2 khi chạy full-refresh dbt.
+  - `full_refresh_scd2_guard.sql`: Bảo vệ dữ liệu lịch sử SCD2 khi chạy `full-refresh` dbt.
   - `soft_delete_columns.sql`: Xử lý tự động các bản ghi bị xóa mềm.
   - `fact_reprocess_queue.sql`: Hàng chờ tự động tính toán lại Fact khi dữ liệu Dimension đến muộn.
-- 🚀 **Điều Phối Pipeline Tự Động (`run_pipeline_cli.sh`)**: Đảm bảo thứ tự chạy chuẩn (`staging` → `dim` → `fact`), chống chạy trùng tiến trình (lock file), giới hạn thời gian (timeout), tự động bootstrap SCD2 và dọn dẹp bảng staging tạm (`--cleanup`).
+- 🚀 **Điều Phối Pipeline Tự Động (`run_pipeline_cli.sh`)**: Đảm bảo thứ tự chạy chuẩn (`staging` → `dim` → `fact`), chống chạy trùng tiến trình (lock file `/tmp/stagingdimfact_pipeline.lock`), giới hạn thời gian (timeout), tự động bootstrap SCD2 và dọn dẹp bảng staging tạm (`--cleanup`).
 - 🛠️ **Cài Đặt Server 1-Dòng-Lệnh (`package_deploy.sh`)**: Script bootstrap tự động cho Linux server giúp cài venv Python, npm UI, dbt packages và tạo dịch vụ chạy ngầm `systemd`.
 
 ---
@@ -48,82 +77,39 @@ Các Kỹ sư dữ liệu (Data Engineer) thường mất nhiều tuần để v
 
 ---
 
-## 🔄 Luồng Dữ Liệu & Kiến Trúc Tổng Thể
+## 📂 Cấu Trúc Thư Mục Project Structure
 
 ```
-                                  KIẾN TRÚC HỆ THỐNG DIMFACT
-                                  
-+---------------------------------------------------------------------------------------------------+
-| 1. NẠP DỮ LIỆU THÔ                                                                                |
-|    Airbyte / Fivetran / CDC  --->  [raw_schema] (chứa bảng thô & _airbyte_* / _cdc_* metadata)    |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v
-+---------------------------------------------------------------------------------------------------+
-| 2. SINH MODEL DW (Dimfact Web UI / CLI)                                                           |
-|    Phân tích CSDL nguồn -> Sinh model dbt trong models/staging, models/dimensions, models/facts   |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v
-+---------------------------------------------------------------------------------------------------+
-| 3. ĐIỀU PHỐI PIPELINE (scripts/run_pipeline_cli.sh)                                               |
-|                                                                                                   |
-|    +-------------------+        +--------------------+        +-------------------+               |
-|    | CHẠY STAGING      | -----> | CHẠY DIMENSION     | -----> | CHẠY FACT         |               |
-|    | (stg_*.sql)       |        | (dim_*.sql / SCD2) |        | (fact_*.sql)      |               |
-|    +-------------------+        +--------------------+        +-------------------+               |
-|              |                            |                             |                         |
-|              v                            v                             v                         |
-|       [staging_schema]              [dim_schema]                  [fact_schema]                   |
-|                                           ^                             ^                         |
-|                                           |                             |                         |
-|                                  [insert_unknown_member]      [fact_reprocess_queue]              |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v (Tùy chọn: --cleanup)
-+---------------------------------------------------------------------------------------------------+
-| 4. DỌN DẸP DỮ LIỆU TẠM                                                                            |
-|    Tự động xóa các bảng staging tạm để tối ưu dung lượng lưu trữ kho dữ liệu.                      |
-+---------------------------------------------------------------------------------------------------+
+kimball_dimfact_builder_clean/
+├── config/                  # Mẫu file cấu hình (db_config.example.yml)
+├── deploy/                  # Template cấu hình deploy (systemd service)
+├── docs/                    # Tài liệu kỹ thuật, API và quy ước thiết kế
+│   ├── API_CONTRACT.md
+│   ├── SYSTEM_GUIDE.md
+│   ├── UI_SCREENS.md
+│   └── data_dictionary.md
+├── macros/                  # Macro dbt tùy chỉnh (Surrogate key, SCD2 guard, watermark)
+├── models/                  # SQL model dbt
+│   ├── staging/             # Model staging (stg_*.sql)
+│   ├── dimensions/          # Model dimension (dim_*.sql)
+│   └── facts/               # Model fact (fact_*.sql)
+├── scripts/                 # Core CLI, Web backend & script điều phối
+│   ├── dwgen/               # Động cơ sinh code & template Jinja
+│   ├── dimfact_cli.py       # CLI sinh model tương tác
+│   ├── dimfact_service.py   # Service backend generator
+│   ├── dimfact_web.py       # Flask backend web application
+│   ├── package_deploy.sh    # Script bootstrap triển khai server
+│   └── run_pipeline_cli.sh  # Script điều phối pipeline dbt
+├── web/                     # Mã nguồn giao diện Frontend React + Vite
+├── dbt_project.yml          # Cấu hình dự án dbt & biến schema
+├── INSTALL_SERVER.vi.md     # Hướng dẫn cài đặt server chi tiết
+├── RUN_PIPELINE_CLI.md      # Runbook sử dụng CLI nhanh
+└── RUN_SQL_PIPELINE.vi.md   # Runbook vận hành pipeline SQL
 ```
 
 ---
 
-## 🚀 5 Phút Khởi Động Nhanh
-
-### 1. Yêu Cầu Môi Trường
-
-- Python 3.8+ & `pip`
-- Node.js 16+ & `npm`
-- `git`, `bash`, `unzip`
-- Warehouse đích: PostgreSQL hoặc MySQL
-
-### 2. Các Bước Cài Đặt
-
-```bash
-# 1. Clone repository
-git clone https://github.com/pthanhbinh1654/kimball_dimfact_builder_clean.git
-cd kimball_dimfact_builder_clean
-
-# 2. Tạo virtual environment và cài Python dependencies
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r scripts/requirements.txt dbt-postgres # Hoặc dbt-mysql
-
-# 3. Cài dbt package dependencies
-dbt deps
-
-# 4. Build giao diện Frontend UI
-cd web
-npm install
-npm run build
-cd ..
-```
-
----
-
-## ⚙️ Hướng Dẫn Cấu Hình
+## ⚙️ Hướng Dẫn Cấu Hình Configuration
 
 ### 1. Cấu Hình Profile dbt (`~/.dbt/profiles.yml`)
 
@@ -181,110 +167,99 @@ dbt debug
 
 ---
 
-## 💻 Sử Dụng Web UI & CLI
+## 🖥️ Giao Diện Quản Trị Web UI Dashboard
 
-### 1. Chạy Web Dashboard UI
+| Tab / View | Chức Năng Chính |
+|---|---|
+| **📊 Dashboard** | Tổng quan trạng thái hệ thống, kết nối CSDL và nhật ký thực thi pipeline. |
+| **📥 Staging Generator** | Phân tích bảng CDC thô, chọn cột trích xuất và sinh view `stg_*.sql`. |
+| **📐 Dimension Generator** | Cấu hình khóa tự nhiên, thuộc tính và theo dõi lịch sử SCD Type 1 / Type 2 (`dim_*.sql`). |
+| **📈 Fact Generator** | Ánh xạ khóa ngoại sang Dimension, chọn phép tổng hợp (SUM, COUNT, AVG) và dựng `fact_*.sql`. |
+| **⚡ dbt Runner** | Chạy từng giai đoạn dbt (`staging`, `dim`, `fact`) hoặc chạy toàn bộ pipeline từ GUI. |
+| **🔗 Lineage Viewer** | Biểu đồ trực quan phụ thuộc luồng dữ liệu raw -> staging -> dimension -> fact. |
 
-Chạy dịch vụ backend Flask để phục vụ Web UI:
+---
+
+## 🚀 Hướng Dẫn Chạy & Thực Thi Getting Started
+
+### 1. Clone Repo & Cài Đặt Môi Trường
+
+```bash
+git clone https://github.com/pthanhbinh1654/kimball_dimfact_builder_clean.git
+cd kimball_dimfact_builder_clean
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r scripts/requirements.txt dbt-postgres # Hoặc dbt-mysql
+
+dbt deps
+
+cd web && npm install && npm run build && cd ..
+```
+
+### 2. Chạy Giao Diện Web UI Dashboard
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_web.py
 ```
-Truy cập giao diện tại: `http://localhost:5050` (hoặc `http://IP_SERVER:5050`).
+Mở trình duyệt tại `http://localhost:5050`.
 
-### 2. Chạy Công Cụ CLI Sinh Model
-
-Chạy công cụ sinh SQL model tương tác:
+### 3. Chạy Công Cụ Sinh Model CLI Tương Tác
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_cli.py
 ```
 
-### 3. Chạy Pipeline CLI
-
-Sử dụng script `scripts/run_pipeline_cli.sh` để thực thi toàn bộ pipeline:
+### 4. Điều Phối Chạy Full Pipeline
 
 ```bash
 source .venv/bin/activate
 
-# Chạy full pipeline (staging -> dim -> fact)
+# Chạy toàn bộ pipeline (staging -> dim -> fact)
 bash scripts/run_pipeline_cli.sh all
 
-# Chạy từng giai đoạn
-bash scripts/run_pipeline_cli.sh staging
-bash scripts/run_pipeline_cli.sh dim
-bash scripts/run_pipeline_cli.sh fact
-
-# Chạy full pipeline kèm dọn dẹp bảng staging sau khi hoàn thành
+# Chạy toàn bộ pipeline kèm dọn dẹp bảng staging tạm
 bash scripts/run_pipeline_cli.sh all --cleanup
 ```
 
-#### Các Biến Môi Trường Thường Dùng:
-- `DBT_THREADS=4`: Thay đổi số lượng luồng dbt.
-- `STAGE_TIMEOUT_SEC=1800`: Giới hạn thời gian tối đa cho mỗi stage (tính bằng giây).
-- `AUTO_BOOTSTRAP_DIM=1`: Tự động phát hiện bảng dim chưa khởi tạo để tắt incremental trong lần chạy đầu.
-- `CLEANUP_ONLY_STG_PREFIX=1`: Chỉ xóa các bảng staging có tiền tố `stg_`.
-- `CLEANUP_DRY_RUN=1`: Xem trước danh sách bảng sẽ xóa (không xóa thật).
-
 ---
 
-## 🌐 Triển Khai Server Linux (Tự Động)
+## 🌐 Triển Khai Server Linux (Systemd)
 
-Có thể cài đặt nhanh toàn bộ hệ thống lên server Linux bằng script `scripts/package_deploy.sh`:
+Tự động bootstrap dự án lên máy chủ Linux:
 
 ```bash
 chmod +x scripts/package_deploy.sh
 bash scripts/package_deploy.sh
 ```
 
-Script này sẽ tự động:
-1. Tạo `.venv` và cài Python packages + dbt adapter (`dbt-postgres` / `dbt-mysql`).
-2. Cài npm packages và build giao diện production UI (`web/dist`).
-3. Chạy `dbt deps`.
-4. Tạo thư mục runtime (`logs`, `models/.runtime`).
-5. Đăng ký và bật service `systemd` (`stagingdimfact.service`).
-
-#### Tùy Chọn Tùy Biến Khi Deploy:
+#### Tùy Chọn Deploy Thường Dùng:
 ```bash
-DBT_ADAPTER=dbt-mysql bash scripts/package_deploy.sh     # Dùng MySQL adapter
-SETUP_SYSTEMD=0 bash scripts/package_deploy.sh          # Bỏ qua cài đặt systemd
-RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Kiểm tra dbt debug sau khi xong
-SERVICE_NAME=dimfact-web bash scripts/package_deploy.sh  # Tùy chỉnh tên dịch vụ systemd
+DBT_ADAPTER=dbt-mysql bash scripts/package_deploy.sh     # Sử dụng MySQL dbt adapter
+SETUP_SYSTEMD=0 bash scripts/package_deploy.sh          # Bỏ qua cài đặt dịch vụ systemd
+RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Kiểm tra dbt debug sau cài đặt
 ```
 
 ---
 
-## 📁 Cấu Trúc Thư Mục Dự Án
+## 🔒 Tính Năng Bảo Mật & Độ Tin Cậy Data Guarantees
 
-```
-kimball_dimfact_builder_clean/
-├── config/                  # Mẫu file cấu hình (db_config.example.yml)
-├── deploy/                  # Template cấu hình deploy (systemd service)
-├── docs/                    # Tài liệu kỹ thuật, API và quy ước thiết kế
-│   ├── API_CONTRACT.md
-│   ├── SYSTEM_GUIDE.md
-│   ├── UI_SCREENS.md
-│   └── data_dictionary.md
-├── macros/                  # Macro dbt tùy chỉnh (Surrogate key, SCD2 guard, watermark)
-├── models/                  # SQL model dbt
-│   ├── staging/             # Model staging (stg_*.sql)
-│   ├── dimensions/          # Model dimension (dim_*.sql)
-│   └── facts/               # Model fact (fact_*.sql)
-├── scripts/                 # Core CLI, Web backend & script điều phối
-│   ├── dwgen/               # Động cơ sinh code & template Jinja
-│   ├── dimfact_cli.py       # CLI sinh model tương tác
-│   ├── dimfact_service.py   # Service backend generator
-│   ├── dimfact_web.py       # Flask backend web application
-│   ├── package_deploy.sh    # Script bootstrap triển khai server
-│   └── run_pipeline_cli.sh  # Script điều phối pipeline dbt
-├── web/                     # Mã nguồn giao diện Frontend React + Vite
-├── dbt_project.yml          # Cấu hình dự án dbt & biến schema
-├── INSTALL_SERVER.vi.md     # Hướng dẫn cài đặt server chi tiết
-├── RUN_PIPELINE_CLI.md      # Runbook sử dụng CLI nhanh
-└── RUN_SQL_PIPELINE.vi.md   # Runbook vận hành pipeline SQL
-```
+1. **Surrogate Key Nhất Quán**: Tự động hash MD5 khóa thay thế (`safe_surrogate_key.sql`) giúp tránh xung đột khóa trên các môi trường.
+2. **Bảo Vệ Fact Mồ Côi**: Tự động chèn bản ghi Unknown Member (`-1` / `Unknown`) giúp Fact luôn đảm bảo toàn vẹn tham chiếu ngay cả khi dữ liệu Dimension bị thiếu.
+3. **Bảo Vệ Lịch Sử SCD2 Khi Full-Refresh**: Sử dụng snapshot guard (`full_refresh_scd2_guard.sql`) ngăn ngừa mất dữ liệu lịch sử SCD Type 2 khi chạy `dbt run --full-refresh`.
+4. **Khóa Tiến Trình Đơn (Single-Instance Lock)**: Sử dụng file khóa `/tmp/stagingdimfact_pipeline.lock` qua `flock` chống chạy đè tiến trình pipeline.
+5. **Tối Ưu Dung Lượng Staging**: Tùy chọn `--cleanup` tự động dọn dẹp các bảng staging tạm trong khi vẫn giữ nguyên các view staging và các bảng đích dimension/fact.
+
+---
+
+## 🛠️ Xử Lý Lỗi Thường Gặp Troubleshooting
+
+- **`dbt: command not found`**: Chưa kích hoạt venv. Chạy `source .venv/bin/activate`.
+- **`Could not find profile named 'dimfact_profile'`**: Kiểm tra file `~/.dbt/profiles.yml` xem tên profile đã đúng là `dimfact_profile:` chưa.
+- **Port 5050 bị chiếm**: Giải phóng cổng bằng `fuser -k 5050/tcp` hoặc sửa port trong `scripts/dimfact_web.py`.
 
 ---
 
@@ -297,15 +272,9 @@ kimball_dimfact_builder_clean/
 
 ---
 
-## 🛠️ Xử Lý Lỗi Thường Gặp
+## 📝 License
 
-- **`dbt: command not found`**: Chưa kích hoạt venv. Hãy chạy `source .venv/bin/activate`.
-- **`Could not find profile named 'dimfact_profile'`**: Kiểm tra file `~/.dbt/profiles.yml` xem tên profile đã đúng là `dimfact_profile:` hay chưa.
-- **Cổng 5050 bị chiếm**: Xóa tiến trình đang chạy bằng `fuser -k 5050/tcp` hoặc đổi cổng trong `scripts/dimfact_web.py`.
-- **Lỗi phân quyền trên Linux**: Chạy `chmod +x scripts/*.sh` trước khi thực thi script bash.
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
 ---
-
-## 📄 Giấy Phép
-
-Nội bộ / Bản quyền thuộc về hệ thống Kimball Data Warehouse Automation.
+*Dự án Tự Động Hóa Kho Dữ Liệu Kimball*

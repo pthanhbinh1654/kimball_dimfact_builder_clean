@@ -1,43 +1,72 @@
-# Dimfact — Automated Kimball Data Warehouse Builder & Orchestrator
+# Dimfact 🧱📊
 
-[![dbt](https://img.shields.io/badge/dbt-core-orange.svg)](https://www.getdbt.com/)
-[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
-[![React](https://img.shields.io/badge/react-18-61dafb.svg)](https://reactjs.org/)
-[![Flask](https://img.shields.io/badge/flask-2.0+-green.svg)](https://flask.palletsprojects.com/)
+> **Automated Kimball Data Warehouse Builder & Pipeline Orchestrator (v1.0.0)** – End-to-End CDC to Star Schema ETL Automation Engine
 
-**Dimfact** (`kimball_dimfact_builder_clean`) is an automated, end-to-end Kimball dimensional modeling engine and ETL pipeline orchestrator. It transforms raw Change Data Capture (CDC) tables (from Airbyte, Fivetran, or native DBMS replication) into production-grade Data Warehouse star schemas (**Staging -> Dimension -> Fact**) using both an interactive **Web Dashboard UI** and an automated **dbt CLI Runner**.
+[🇬🇧 English Version](README.md) | [🇻🇳 Tiếng Việt](README.vi.md)
+
+[![dbt](https://img.shields.io/badge/dbt-core-orange?logo=dbt)](https://www.getdbt.com/)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org/)
+[![React](https://img.shields.io/badge/React-18-61dafb?logo=react)](https://reactjs.org/)
+[![Flask](https://img.shields.io/badge/Flask-2.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
+[![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ---
 
-## ❓ What Problem Does Dimfact Solve?
+## 📌 Overview
 
-When building modern Data Warehouses, raw CDC tables ingested from databases (PostgreSQL, MySQL, SQL Server) into a warehouse (like Postgres or MySQL) are un-modeled, noisy, and difficult to query directly.
+**Dimfact** (`kimball_dimfact_builder_clean`) is an enterprise-grade automated Kimball dimensional modeling engine and ETL pipeline orchestrator. It bridges raw Change Data Capture (CDC) tables (ingested via Airbyte, Fivetran, or native DBMS replication) to production Data Warehouse star schemas (**Staging -> Dimension -> Fact**) using both an interactive **Web Dashboard UI** and an automated **dbt CLI Orchestrator**.
 
-Data Engineers traditionally waste weeks manually writing repetitive boilerplate SQL for:
-- Cleaning raw CDC JSON and system columns (`stg_*`)
-- Generating surrogate keys and handling Slowly Changing Dimensions (SCD Type 1 & Type 2)
-- Managing orphan facts, soft deletes, and incremental watermark tracking (`dim_*` & `fact_*`)
-- Writing deployment scripts, locks, and cleanup routines.
+### ❓ What Problem Does Dimfact Solve?
+When ingesting CDC tables into PostgreSQL or MySQL, raw tables are un-modeled, noisy with system metadata (`_airbyte_*`, `_cdc_*`), and difficult to query for business intelligence. Data Engineers traditionally waste weeks manually writing repetitive SQL for:
+- Cleaning raw CDC JSON columns into staging views (`stg_*`).
+- Generating deterministic surrogate keys and handling Slowly Changing Dimensions (SCD Type 1 & Type 2).
+- Managing orphan facts, soft deletes, and incremental watermark tracking (`dim_*` & `fact_*`).
+- Writing orchestrator scripts, process locking, and staging table cleanup routines.
 
-**Dimfact automates this entire lifecycle in minutes.** With a visual Web UI or a simple CLI, Dimfact introspects your raw tables, generates standard dbt SQL models, and orchestrates full pipeline execution.
+**Dimfact automates this entire lifecycle in minutes** via a visual Web UI or a command-line engine.
+
+---
+
+## 🏗️ System Architecture
+
+```mermaid
+flowchart TD
+    A[Raw CDC Tables\nAirbyte / Fivetran / DBMS] -->|Schema Introspection| B[Dimfact Generator Engine\nweb / CLI / dwgen]
+    B -->|Generates Models| C[dbt Models\nmodels/staging, dimensions, facts]
+    
+    subgraph Execution Pipeline [scripts/run_pipeline_cli.sh]
+        D[Staging Stage\nstg_*.sql] -->|staging_schema| E[Dimension Stage\ndim_*.sql / SCD2]
+        E -->|dim_schema| F[Fact Stage\nfact_*.sql]
+        F -->|fact_schema| G[Optional Cleanup\n--cleanup base tables]
+    end
+    
+    C --> Execution Pipeline
+    E -.->|insert_unknown_member| F
+    F -.->|fact_reprocess_queue| E
+
+    style A fill:#0078D4,color:#fff
+    style B fill:#1565c0,color:#fff
+    style C fill:#68217a,color:#fff
+    style G fill:#2e7d32,color:#fff
+```
 
 ---
 
 ## 🌟 Key Capabilities
 
-- 🎨 **Visual DW Builder (Web Dashboard UI)**: Connect to PostgreSQL/MySQL, browse raw tables, select PKs/FKs/Attributes/Measures, pick SCD Type 1 or Type 2, and generate dbt models with 1 click.
-- ⚡ **Automated DW Code Generator (`dwgen`)**: Python engine auto-generates clean, production-ready dbt models:
-  - **Staging (`stg_*.sql`)**: Extracts raw columns and cleans CDC metadata.
-  - **Dimensions (`dim_*.sql`)**: Handles natural keys, surrogate keys, and SCD Type 1 or Type 2 tracking (`valid_from`, `valid_to`, `is_current`).
-  - **Facts (`fact_*.sql`)**: Maps foreign keys to dimension surrogate keys, handles degenerate dimensions, and calculates aggregations.
-- 🛡️ **Enterprise Kimball Macro Library**: Pre-built dbt macros for:
+- 🎨 **Visual DW Builder (Web Dashboard UI)**: Browse raw tables, map PKs/FKs/Attributes/Measures, configure SCD Type 1 or Type 2 tracking, and generate dbt models with 1 click.
+- ⚡ **Automated DW Code Generator (`dwgen`)**: Python engine auto-generates clean dbt SQL models:
+  - **Staging (`stg_*.sql`)**: Extracts raw columns and cleans CDC metadata flags.
+  - **Dimensions (`dim_*.sql`)**: Manages natural keys, surrogate keys, and SCD Type 1 or Type 2 tracking (`valid_from`, `valid_to`, `is_current`).
+  - **Facts (`fact_*.sql`)**: Maps foreign keys to dimension surrogate keys, handles degenerate dimensions, and calculates measure aggregations.
+- 🛡️ **Enterprise Kimball Macro Library**:
   - `safe_surrogate_key.sql` & `normalized_hash_diff.sql`: Deterministic hashing across databases.
-  - `insert_unknown_member.sql`: Prevents orphan facts when dimensions are missing.
-  - `full_refresh_scd2_guard.sql`: Protects SCD2 historical data during full-refresh runs.
-  - `soft_delete_columns.sql`: Automatic handling of soft-deleted records.
-  - `fact_reprocess_queue.sql`: Reprocesses facts when late-arriving dimension data lands.
-- 🚀 **Sequential Pipeline Orchestrator (`run_pipeline_cli.sh`)**: Manages execution order (`staging` → `dim` → `fact`), process concurrency locking, per-stage timeouts, auto-bootstrapping for missing dimensions, and optional staging table cleanup (`--cleanup`).
-- 🛠️ **1-Command Production Deployment (`package_deploy.sh`)**: Automated bootstrap script for Linux servers that sets up Python virtualenv, installs frontend & dbt dependencies, builds production UI bundles, and registers background `systemd` services.
+  - `insert_unknown_member.sql`: Prevents orphan facts when dimension data is missing.
+  - `full_refresh_scd2_guard.sql`: Protects SCD2 historical records during full-refresh runs.
+  - `soft_delete_columns.sql`: Automatic soft-delete record filtering.
+  - `fact_reprocess_queue.sql`: Reprocesses facts when late-arriving dimension records land.
+- 🚀 **Sequential Pipeline Orchestrator (`run_pipeline_cli.sh`)**: Manages execution order (`staging` → `dim` → `fact`), process concurrency locking (`/tmp/stagingdimfact_pipeline.lock`), stage timeouts, auto-bootstrapping for missing dimensions, and staging table cleanup (`--cleanup`).
+- 🛠️ **1-Command Production Deployment (`package_deploy.sh`)**: Automated bootstrap script for Linux servers setting up Python venv, npm UI, dbt packages, and background `systemd` services.
 
 ---
 
@@ -48,77 +77,34 @@ Data Engineers traditionally waste weeks manually writing repetitive boilerplate
 
 ---
 
-## 🔄 End-to-End Data Flow & Architecture
+## � Project Structure
 
 ```
-                                  DIMFACT SYSTEM ARCHITECTURE
-                                  
-+---------------------------------------------------------------------------------------------------+
-| 1. RAW INGESTION                                                                                   |
-|    Airbyte / Fivetran / CDC  --->  [raw_schema] (raw tables with _airbyte_* / _cdc_* metadata)    |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v
-+---------------------------------------------------------------------------------------------------+
-| 2. MODEL GENERATION (Dimfact Web UI / CLI)                                                        |
-|    Introspects raw tables -> Generates dbt models in models/staging, models/dimensions, models/facts |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v
-+---------------------------------------------------------------------------------------------------+
-| 3. PIPELINE ORCHESTRATION (scripts/run_pipeline_cli.sh)                                           |
-|                                                                                                   |
-|    +-------------------+        +--------------------+        +-------------------+               |
-|    | STAGING STAGE     | -----> | DIMENSION STAGE    | -----> | FACT STAGE        |               |
-|    | (stg_*.sql)       |        | (dim_*.sql / SCD2) |        | (fact_*.sql)      |               |
-|    +-------------------+        +--------------------+        +-------------------+               |
-|              |                            |                             |                         |
-|              v                            v                             v                         |
-|       [staging_schema]              [dim_schema]                  [fact_schema]                   |
-|                                           ^                             ^                         |
-|                                           |                             |                         |
-|                                  [insert_unknown_member]      [fact_reprocess_queue]              |
-+---------------------------------------------------------------------------------------------------+
-                                                  |
-                                                  v (Optional: --cleanup)
-+---------------------------------------------------------------------------------------------------+
-| 4. CLEANUP                                                                                        |
-|    Drops staging base tables to optimize storage while keeping views & target models intact.      |
-+---------------------------------------------------------------------------------------------------+
-```
-
----
-
-## 🚀 5-Minute Quick Start
-
-### 1. Prerequisites
-
-- Python 3.8+ & `pip`
-- Node.js 16+ & `npm`
-- `git`, `bash`, `unzip`
-- Target Warehouse: PostgreSQL or MySQL
-
-### 2. Installation
-
-```bash
-# 1. Clone repository
-git clone https://github.com/pthanhbinh1654/kimball_dimfact_builder_clean.git
-cd kimball_dimfact_builder_clean
-
-# 2. Setup Python environment and dependencies
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r scripts/requirements.txt dbt-postgres # Or dbt-mysql
-
-# 3. Install dbt package dependencies
-dbt deps
-
-# 4. Build Frontend UI
-cd web
-npm install
-npm run build
-cd ..
+kimball_dimfact_builder_clean/
+├── config/                  # Example configuration files (db_config.example.yml)
+├── deploy/                  # Production templates (systemd service, override configs)
+├── docs/                    # Architectural specs, API contracts, and runbooks
+│   ├── API_CONTRACT.md
+│   ├── SYSTEM_GUIDE.md
+│   ├── UI_SCREENS.md
+│   └── data_dictionary.md
+├── macros/                  # Custom dbt macros (surrogate keys, SCD2 guard, watermarks)
+├── models/                  # dbt SQL models
+│   ├── staging/             # Staging views/tables (stg_*.sql)
+│   ├── dimensions/          # Dimension tables (dim_*.sql)
+│   └── facts/               # Fact tables (fact_*.sql)
+├── scripts/                 # Core CLI tools, web backend, & automation scripts
+│   ├── dwgen/               # Generator engine & Jinja templates
+│   ├── dimfact_cli.py       # Interactive CLI model generator
+│   ├── dimfact_service.py   # Core backend generator service
+│   ├── dimfact_web.py       # Flask backend web application
+│   ├── package_deploy.sh    # Server bootstrap script
+│   └── run_pipeline_cli.sh  # Sequential dbt orchestrator
+├── web/                     # React + Vite frontend UI source code
+├── dbt_project.yml          # dbt project settings & schema variables
+├── INSTALL_SERVER.vi.md     # Server installation guide (Vietnamese)
+├── RUN_PIPELINE_CLI.md      # Quick CLI runbook
+└── RUN_SQL_PIPELINE.vi.md   # SQL pipeline execution runbook (Vietnamese)
 ```
 
 ---
@@ -162,7 +148,7 @@ dimfact_profile:
 
 ### 2. Configure Pipeline Schemas (`dbt_project.yml`)
 
-Edit the schema variables inside `dbt_project.yml` under `vars`:
+Edit schema variables inside `dbt_project.yml` under `vars`:
 
 ```yaml
 vars:
@@ -181,30 +167,53 @@ dbt debug
 
 ---
 
-## 💻 Web UI & CLI Usage
+## �️ Management Dashboard & Web UI
 
-### Running the Web Dashboard UI
+| Tab / View | Key Functionality |
+|---|---|
+| **📊 Dashboard** | System health overview, database connection status, and pipeline execution logs. |
+| **📥 Staging Generator** | Inspect raw CDC tables, select columns to extract, and generate `stg_*.sql` views. |
+| **📐 Dimension Generator** | Define natural keys, attributes, and SCD Type 1 or Type 2 tracking (`dim_*.sql`). |
+| **📈 Fact Generator** | Map foreign keys to dimensions, select measure aggregations (SUM, COUNT, AVG), and build `fact_*.sql`. |
+| **⚡ dbt Runner** | Run individual dbt stages (`staging`, `dim`, `fact`) or full pipeline from the GUI. |
+| **🔗 Lineage Viewer** | Visual DAG representation showing raw -> staging -> dimension -> fact dependency graphs. |
 
-Start the Flask web service serving the React frontend:
+---
+
+## 🚀 Getting Started & Execution
+
+### 1. Clone Repository & Setup Environment
+
+```bash
+git clone https://github.com/pthanhbinh1654/kimball_dimfact_builder_clean.git
+cd kimball_dimfact_builder_clean
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r scripts/requirements.txt dbt-postgres # Or dbt-mysql
+
+dbt deps
+
+cd web && npm install && npm run build && cd ..
+```
+
+### 2. Launch Web Dashboard UI
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_web.py
 ```
-Open your browser at `http://localhost:5050` (or `http://server-ip:5050`).
+Open browser at `http://localhost:5050`.
 
-### Running the CLI Engine
-
-Generate dbt models interactively or from configuration files:
+### 3. Run Interactive CLI Model Generator
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_cli.py
 ```
 
-### Running the Full Pipeline
-
-Use `scripts/run_pipeline_cli.sh` to execute sequential pipeline runs:
+### 4. Execute Full Pipeline Orchestration
 
 ```bash
 source .venv/bin/activate
@@ -212,100 +221,60 @@ source .venv/bin/activate
 # Execute full pipeline (staging -> dim -> fact)
 bash scripts/run_pipeline_cli.sh all
 
-# Run specific stages
-bash scripts/run_pipeline_cli.sh staging
-bash scripts/run_pipeline_cli.sh dim
-bash scripts/run_pipeline_cli.sh fact
-
-# Run full pipeline with automated staging base-table cleanup
+# Execute full pipeline with automated staging base-table cleanup
 bash scripts/run_pipeline_cli.sh all --cleanup
 ```
 
-#### Key Pipeline Environment Variables:
-- `DBT_THREADS=4`: Set thread concurrency for dbt runs.
-- `STAGE_TIMEOUT_SEC=1800`: Set maximum execution time per stage (in seconds).
-- `AUTO_BOOTSTRAP_DIM=1`: Auto-detect missing dimension relations and disable incremental loading on initial run.
-- `CLEANUP_ONLY_STG_PREFIX=1`: Restrict `--cleanup` to tables prefixed with `stg_`.
-- `CLEANUP_DRY_RUN=1`: Preview tables to be dropped without deleting.
-
 ---
 
-## 🌐 Server Deployment (Linux)
+## 🌐 Server Deployment (Linux Systemd)
 
-Bootstrap Dimfact on a Linux server automatically using `scripts/package_deploy.sh`:
+Bootstrap Dimfact automatically on a Linux server:
 
 ```bash
 chmod +x scripts/package_deploy.sh
 bash scripts/package_deploy.sh
 ```
 
-This script automatically:
-1. Creates `.venv` and installs Python dependencies + dbt adapter.
-2. Installs npm packages and builds the production UI (`web/dist`).
-3. Runs `dbt deps`.
-4. Creates runtime folders (`logs`, `models/.runtime`).
-5. (Optional) Registers and enables a systemd background service (`stagingdimfact.service`).
-
 #### Useful Deployment Flags:
 ```bash
 DBT_ADAPTER=dbt-mysql bash scripts/package_deploy.sh     # Use MySQL dbt adapter
-SETUP_SYSTEMD=0 bash scripts/package_deploy.sh          # Skip systemd service creation
-RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Run dbt debug verification at end
-SERVICE_NAME=dimfact-web bash scripts/package_deploy.sh  # Customize systemd service name
+SETUP_SYSTEMD=0 bash scripts/package_deploy.sh          # Skip systemd service setup
+RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Run dbt debug check after setup
 ```
 
 ---
 
-## 📁 Repository Structure
+## � Data Integrity & Kimball Guarantees
 
-```
-kimball_dimfact_builder_clean/
-├── config/                  # Example configuration files (db_config.example.yml)
-├── deploy/                  # Production configuration templates (systemd, override examples)
-├── docs/                    # Detailed architectural contracts, APIs, and runbooks
-│   ├── API_CONTRACT.md
-│   ├── SYSTEM_GUIDE.md
-│   ├── UI_SCREENS.md
-│   └── data_dictionary.md
-├── macros/                  # Custom dbt macros (surrogate keys, SCD2 guards, watermarks)
-├── models/                  # dbt SQL models
-│   ├── staging/             # Staging views/tables (stg_*.sql)
-│   ├── dimensions/          # Dimension tables (dim_*.sql)
-│   └── facts/               # Fact tables (fact_*.sql)
-├── scripts/                 # Core CLI tools, web backend, & automation scripts
-│   ├── dwgen/               # Model generator engine & Jinja templates
-│   ├── dimfact_cli.py       # Interactive CLI model generator
-│   ├── dimfact_service.py   # Core backend generator service
-│   ├── dimfact_web.py       # Flask backend application
-│   ├── package_deploy.sh    # Server bootstrap script
-│   └── run_pipeline_cli.sh  # Sequential dbt orchestrator
-├── web/                     # React + Vite frontend UI source code
-├── dbt_project.yml          # dbt project settings & schema variables
-├── INSTALL_SERVER.vi.md     # Server installation guide (Vietnamese)
-├── RUN_PIPELINE_CLI.md      # Quick CLI runbook
-└── RUN_SQL_PIPELINE.vi.md   # SQL pipeline execution runbook (Vietnamese)
-```
-
----
-
-## 📚 Core Runbooks & Documentation
-
-- 📖 **Server Setup**: [`INSTALL_SERVER.vi.md`](./INSTALL_SERVER.vi.md)
-- ⚡ **CLI Quick Runbook**: [`RUN_PIPELINE_CLI.md`](./RUN_PIPELINE_CLI.md)
-- 🛠️ **SQL Pipeline Operating Runbook**: [`RUN_SQL_PIPELINE.vi.md`](./RUN_SQL_PIPELINE.vi.md)
-- 📐 **Architecture & System Design**: [`docs/SYSTEM_GUIDE.md`](./docs/SYSTEM_GUIDE.md)
+1. **Deterministic Surrogate Keys**: Generates MD5 hash-based surrogate keys (`safe_surrogate_key.sql`) to prevent key collisions across environments.
+2. **Orphan Fact Protection**: Inserts unknown member placeholder rows (`-1` / `Unknown`) to ensure fact records retain referential integrity even when dimensions are missing.
+3. **Full-Refresh SCD2 Guards**: Uses snapshot guards (`full_refresh_scd2_guard.sql`) to prevent accidental destruction of historical SCD Type 2 dimension states during `dbt run --full-refresh`.
+4. **Single-Instance Process Lock**: Uses `/tmp/stagingdimfact_pipeline.lock` via `flock` to prevent concurrent overlapping pipeline executions.
+5. **Staging Storage Optimization**: Optional `--cleanup` flag removes staging base tables while preserving staging views and target dimension/fact tables.
 
 ---
 
 ## 🛠️ Troubleshooting
 
-- **`dbt: command not found`**: Ensure you activate the virtual environment (`source .venv/bin/activate`).
-- **`Could not find profile named 'dimfact_profile'`**: Ensure your `~/.dbt/profiles.yml` contains `dimfact_profile:` (matching `profile: dimfact_profile` in `dbt_project.yml`).
-- **Port 5050 in use**: Terminate any lingering Flask service using `fuser -k 5050/tcp` or change port in `scripts/dimfact_web.py`.
-- **Permission errors on Linux**: Run `chmod +x scripts/*.sh` before executing bash scripts.
+- **`dbt: command not found`**: Ensure virtualenv is activated (`source .venv/bin/activate`).
+- **`Could not find profile named 'dimfact_profile'`**: Ensure `~/.dbt/profiles.yml` contains `dimfact_profile:` (matching `profile: dimfact_profile` in `dbt_project.yml`).
+- **Port 5050 occupied**: Free port using `fuser -k 5050/tcp` or edit port in `scripts/dimfact_web.py`.
 
 ---
 
-## 📄 License
+## 📚 Related Runbooks & Documentation
 
-Internal / Proprietary - Developed for Kimball Data Warehouse Automation.
+- 📖 **Server Bootstrap Guide**: [`INSTALL_SERVER.vi.md`](./INSTALL_SERVER.vi.md)
+- ⚡ **CLI Quick Runbook**: [`RUN_PIPELINE_CLI.md`](./RUN_PIPELINE_CLI.md)
+- 🛠️ **SQL Pipeline Execution Runbook**: [`RUN_SQL_PIPELINE.vi.md`](./RUN_SQL_PIPELINE.vi.md)
+- 📐 **System Guide & Specifications**: [`docs/SYSTEM_GUIDE.md`](./docs/SYSTEM_GUIDE.md)
+
+---
+
+## � License
+
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
+
+---
+*Kimball Data Warehouse Automation Project*
