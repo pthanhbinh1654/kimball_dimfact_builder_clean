@@ -1,0 +1,30 @@
+# Isolated local PostgreSQL 15 test database for Dimfact ELT verification.
+# Bound strictly to 127.0.0.1:5439 to avoid conflicting with local port 5432.
+#
+# Usage:
+#   docker compose -f docker-compose.test-db.yml up -d
+# Reset from scratch:
+#   docker compose -f docker-compose.test-db.yml down -v && docker compose -f docker-compose.test-db.yml up -d
+
+services:
+  dimfact-test-pg:
+    image: postgres:15.8-alpine
+    container_name: dimfact_test_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DIMFACT_TEST_DB_NAME:-dimfact_elt_test}
+      POSTGRES_USER: ${DIMFACT_TEST_DB_USER:-dimfact_test}
+      POSTGRES_PASSWORD: ${DIMFACT_TEST_DB_PASSWORD:-dimfact_local_dev}
+    ports:
+      - "127.0.0.1:${DIMFACT_TEST_DB_PORT:-5439}:5432"
+    volumes:
+      - dimfact_test_pgdata:/var/lib/postgresql/data
+      - ./scripts/seed_elt_test_db.sql:/docker-entrypoint-initdb.d/01_seed_elt_test_db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DIMFACT_TEST_DB_USER:-dimfact_test} -d ${DIMFACT_TEST_DB_NAME:-dimfact_elt_test}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  dimfact_test_pgdata:
