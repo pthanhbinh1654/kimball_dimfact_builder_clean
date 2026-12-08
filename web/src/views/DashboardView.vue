@@ -170,7 +170,7 @@ onMounted(async () => {
         <div v-if="conn.configInfo" class="conn-info-rows">
           <div class="cir">
             <span class="cir-k">Loại DB</span>
-            <span class="cir-v cir-v-type">POSTGRESQL</span>
+            <span class="cir-v cir-v-type">{{ (conn.configInfo.dbtype || 'postgresql').toUpperCase() }}</span>
           </div>
           <div class="cir">
             <span class="cir-k">Máy chủ</span>
@@ -365,7 +365,7 @@ onMounted(async () => {
 .conn-ok-badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; background: rgba(73,191,157,.16); color: var(--c-success); border-radius: 20px; font-size: .8em; font-weight: 600; margin-bottom: 1em; }
 .conn-info-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 1em; }
 .cir { display: flex; align-items: baseline; gap: 8px; font-size: .83em; }
-.cir-k { color: var(--c-text-muted); min-width: 80px; font-weight: 500; }
+.cir-k { color: var(--c-text-muted); min-width: 155px; font-weight: 500; flex-shrink: 0; }
 .cir-v { color: var(--c-text-bold); font-weight: 600; word-break: break-all; }
 .cir-v-type { text-transform: uppercase; color: var(--c-primary); }
 .conn-after-hint { font-size: .8em; color: var(--c-text-muted); margin: 0 0 1em; max-width: 40em; }

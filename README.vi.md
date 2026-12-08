@@ -5,9 +5,9 @@
 [🇬🇧 English Version](README.md) | [🇻🇳 Tiếng Việt](README.vi.md)
 
 [![dbt](https://img.shields.io/badge/dbt-core-orange?logo=dbt)](https://www.getdbt.com/)
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org/)
-[![React](https://img.shields.io/badge/React-18-61dafb?logo=react)](https://reactjs.org/)
-[![Flask](https://img.shields.io/badge/Flask-2.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://www.python.org/)
+[![Vue](https://img.shields.io/badge/Vue-3.5-42b883?logo=vuedotjs)](https://vuejs.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ---
@@ -100,8 +100,12 @@ kimball_dimfact_builder_clean/
 │   ├── dimfact_web.py       # Flask backend web application
 │   ├── package_deploy.sh    # Script bootstrap triển khai server
 │   └── run_pipeline_cli.sh  # Script điều phối pipeline dbt
-├── web/                     # Mã nguồn giao diện Frontend React + Vite
+├── web/                     # Mã nguồn giao diện Frontend Vue 3 + TypeScript + Pinia + Vite
+├── tests/                   # Bộ kiểm thử unit, bảo mật, template Kimball & hồi quy ELT
+├── docker-compose.test-db.yml # PostgreSQL 15 test độc lập có sẵn dữ liệu CDC (127.0.0.1:5439)
 ├── dbt_project.yml          # Cấu hình dự án dbt & biến schema
+├── requirements.txt         # Thư viện Python + dbt-postgres gốc
+├── LICENSE                  # Giấy phép MIT
 ├── INSTALL_SERVER.vi.md     # Hướng dẫn cài đặt server chi tiết
 ├── RUN_PIPELINE_CLI.md      # Runbook sử dụng CLI nhanh
 └── RUN_SQL_PIPELINE.vi.md   # Runbook vận hành pipeline SQL
@@ -171,12 +175,14 @@ dbt debug
 
 | Tab / View | Chức Năng Chính |
 |---|---|
-| **📊 Dashboard** | Tổng quan trạng thái hệ thống, kết nối CSDL và nhật ký thực thi pipeline. |
-| **📥 Staging Generator** | Phân tích bảng CDC thô, chọn cột trích xuất và sinh view `stg_*.sql`. |
-| **📐 Dimension Generator** | Cấu hình khóa tự nhiên, thuộc tính và theo dõi lịch sử SCD Type 1 / Type 2 (`dim_*.sql`). |
-| **📈 Fact Generator** | Ánh xạ khóa ngoại sang Dimension, chọn phép tổng hợp (SUM, COUNT, AVG) và dựng `fact_*.sql`. |
-| **⚡ dbt Runner** | Chạy từng giai đoạn dbt (`staging`, `dim`, `fact`) hoặc chạy toàn bộ pipeline từ GUI. |
-| **🔗 Lineage Viewer** | Biểu đồ trực quan phụ thuộc luồng dữ liệu raw -> staging -> dimension -> fact. |
+| **📊 Dashboard** | Xác thực kết nối PostgreSQL 2 bước, trạng thái kết nối và hướng dẫn thiết lập. |
+| **📥 Staging Builder** | Phân tích bảng CDC thô, cấu hình grain/dedup/soft-delete và sinh `stg_*.sql`. |
+| **🧊 Dimension** | Cấu hình khóa tự nhiên, surrogate key (`hash`/`sequence`/`uuid`), join đa bảng và SCD Type 0/1/2/3/6 (`dim_*.sql`). |
+| **📐 Fact Table** | Ánh xạ khóa ngoại sang Dimension (kèm Unknown Member `-1`), degenerate dim và measure (`fact_*.sql`). |
+| **🗂️ Model Files** | Duyệt, xem nội dung và xóa an toàn các file SQL model trong `models/`. |
+| **🧪 Chạy dbt SQL** | Thực thi từng model dbt (`staging`, `dim`, `fact`) trực tiếp từ giao diện kèm log. |
+| **🔀 Pipeline & Lineage** | Biểu đồ Lineage DAG, nút chạy nhanh, xem SQL compile và Test Lab (Watermarks, State Diff, Replay, Idempotency). |
+| **🏛️ Governance** | Model Graph, Impact Explorer, Column-level Lineage, Semantic Metrics Registry, Metadata & Data Dictionary. |
 
 ---
 
@@ -198,22 +204,39 @@ dbt deps
 cd web && npm install && npm run build && cd ..
 ```
 
-### 2. Chạy Giao Diện Web UI Dashboard
+### 2. Chạy Giao Diện Web UI Dashboard (Mặc Định An Toàn)
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_web.py
 ```
-Mở trình duyệt tại `http://localhost:5050`.
+Mặc định server chỉ lắng nghe an toàn trên `http://127.0.0.1:5050` với `debug=OFF`. Khi triển khai sau reverse proxy, cấu hình tường minh qua biến môi trường `DIMFACT_HOST`, `DIMFACT_PORT`.
 
-### 3. Chạy Công Cụ Sinh Model CLI Tương Tác
+### 3. Dựng Database Test ELT Cục Bộ (Tùy Chọn, Docker)
+
+Kiểm thử trọn vòng Airbyte CDC → Staging → Dimension SCD2 → Fact → Wave 2 Incremental ngay trên máy:
+
+```bash
+docker compose -f docker-compose.test-db.yml up -d
+# Kết nối trên Dashboard: 127.0.0.1:5439 | user: dimfact_test | password: dimfact_local_dev | db: dimfact_elt_test
+# Sau khi chạy dbt Wave 1, nạp Wave 2 CDC (mysql-bin.000003) để kiểm chứng SCD2 & watermark:
+docker exec -i dimfact_test_postgres psql -U dimfact_test -d dimfact_elt_test < scripts/seed_elt_test_batch2.sql
+```
+
+### 4. Chạy Bộ Kiểm Thử Tự Động
+
+```bash
+pytest tests -v
+```
+
+### 5. Chạy Công Cụ Sinh Model CLI Tương Tác
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_cli.py
 ```
 
-### 4. Điều Phối Chạy Full Pipeline
+### 6. Điều Phối Chạy Full Pipeline
 
 ```bash
 source .venv/bin/activate
@@ -259,7 +282,7 @@ RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Kiểm tra dbt debug s
 
 - **`dbt: command not found`**: Chưa kích hoạt venv. Chạy `source .venv/bin/activate`.
 - **`Could not find profile named 'dimfact_profile'`**: Kiểm tra file `~/.dbt/profiles.yml` xem tên profile đã đúng là `dimfact_profile:` chưa.
-- **Port 5050 bị chiếm**: Giải phóng cổng bằng `fuser -k 5050/tcp` hoặc sửa port trong `scripts/dimfact_web.py`.
+- **Port 5050 bị chiếm**: Đổi cổng qua biến môi trường `DIMFACT_PORT=5051` (vd `DIMFACT_PORT=5051 python scripts/dimfact_web.py`) hoặc giải phóng cổng `5050`.
 
 ---
 

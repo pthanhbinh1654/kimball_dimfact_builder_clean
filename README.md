@@ -5,9 +5,9 @@
 [🇬🇧 English Version](README.md) | [🇻🇳 Tiếng Việt](README.vi.md)
 
 [![dbt](https://img.shields.io/badge/dbt-core-orange?logo=dbt)](https://www.getdbt.com/)
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue?logo=python)](https://www.python.org/)
-[![React](https://img.shields.io/badge/React-18-61dafb?logo=react)](https://reactjs.org/)
-[![Flask](https://img.shields.io/badge/Flask-2.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://www.python.org/)
+[![Vue](https://img.shields.io/badge/Vue-3.5-42b883?logo=vuedotjs)](https://vuejs.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.0%2B-green?logo=flask)](https://flask.palletsprojects.com/)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ---
@@ -100,8 +100,12 @@ kimball_dimfact_builder_clean/
 │   ├── dimfact_web.py       # Flask backend web application
 │   ├── package_deploy.sh    # Server bootstrap script
 │   └── run_pipeline_cli.sh  # Sequential dbt orchestrator
-├── web/                     # React + Vite frontend UI source code
+├── web/                     # Vue 3 + TypeScript + Pinia + Vite frontend UI source code
+├── tests/                   # Unit, security, Kimball template & ELT regression tests
+├── docker-compose.test-db.yml # Isolated PostgreSQL 15 Airbyte CDC test DB (127.0.0.1:5439)
 ├── dbt_project.yml          # dbt project settings & schema variables
+├── requirements.txt         # Root Python + dbt-postgres dependencies
+├── LICENSE                  # MIT License
 ├── INSTALL_SERVER.vi.md     # Server installation guide (Vietnamese)
 ├── RUN_PIPELINE_CLI.md      # Quick CLI runbook
 └── RUN_SQL_PIPELINE.vi.md   # SQL pipeline execution runbook (Vietnamese)
@@ -171,12 +175,14 @@ dbt debug
 
 | Tab / View | Key Functionality |
 |---|---|
-| **📊 Dashboard** | System health overview, database connection status, and pipeline execution logs. |
-| **📥 Staging Generator** | Inspect raw CDC tables, select columns to extract, and generate `stg_*.sql` views. |
-| **📐 Dimension Generator** | Define natural keys, attributes, and SCD Type 1 or Type 2 tracking (`dim_*.sql`). |
-| **📈 Fact Generator** | Map foreign keys to dimensions, select measure aggregations (SUM, COUNT, AVG), and build `fact_*.sql`. |
-| **⚡ dbt Runner** | Run individual dbt stages (`staging`, `dim`, `fact`) or full pipeline from the GUI. |
-| **🔗 Lineage Viewer** | Visual DAG representation showing raw -> staging -> dimension -> fact dependency graphs. |
+| **📊 Dashboard** | 2-step PostgreSQL authentication, connection status, and setup guidance. |
+| **📥 Staging Builder** | Inspect raw CDC tables, configure grain/dedup/soft-delete, and generate `stg_*.sql`. |
+| **🧊 Dimension** | Define natural keys, surrogate keys (`hash`/`sequence`/`uuid`), joins, and SCD Type 0/1/2/3/6 (`dim_*.sql`). |
+| **📐 Fact Table** | Map foreign keys to dimensions (with Unknown Member `-1`), degenerate dims, and measures (`fact_*.sql`). |
+| **🗂️ Model Files** | Browse, inspect, and safely delete generated SQL models under `models/`. |
+| **🧪 dbt SQL Runner** | Run individual dbt models (`staging`, `dim`, `fact`) directly from the UI with live output. |
+| **🔀 Pipeline & Lineage** | Visual Lineage DAG, dbt presets, compile preview, and Test Lab (Watermarks, State Diff, Replay, Idempotency). |
+| **🏛️ Governance** | Canonical Model Graph, Impact Explorer, Column-level Lineage, Semantic Metrics Registry, Metadata & Data Dictionary. |
 
 ---
 
@@ -198,22 +204,39 @@ dbt deps
 cd web && npm install && npm run build && cd ..
 ```
 
-### 2. Launch Web Dashboard UI
+### 2. Launch Web Dashboard UI (Safe Local Default)
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_web.py
 ```
-Open browser at `http://localhost:5050`.
+By default the server binds safely to `http://127.0.0.1:5050` with `debug=OFF`. Override host/port explicitly via environment variables (`DIMFACT_HOST`, `DIMFACT_PORT`) when deploying behind a reverse proxy.
 
-### 3. Run Interactive CLI Model Generator
+### 3. Spin Up Local ELT Test Database (Optional, Docker)
+
+Test the full Airbyte CDC → Staging → Dimension SCD2 → Fact → Incremental Wave 2 lifecycle with zero external dependencies:
+
+```bash
+docker compose -f docker-compose.test-db.yml up -d
+# Connect in Dashboard: 127.0.0.1:5439 | user: dimfact_test | password: dimfact_local_dev | db: dimfact_elt_test
+# After Wave 1 dbt run, inject Wave 2 CDC (mysql-bin.000003) to verify SCD2 & watermarks:
+docker exec -i dimfact_test_postgres psql -U dimfact_test -d dimfact_elt_test < scripts/seed_elt_test_batch2.sql
+```
+
+### 4. Run Automated Tests
+
+```bash
+pytest tests -v
+```
+
+### 5. Run Interactive CLI Model Generator
 
 ```bash
 source .venv/bin/activate
 python scripts/dimfact_cli.py
 ```
 
-### 4. Execute Full Pipeline Orchestration
+### 6. Execute Full Pipeline Orchestration
 
 ```bash
 source .venv/bin/activate
@@ -259,7 +282,7 @@ RUN_DBT_DEBUG=1 bash scripts/package_deploy.sh          # Run dbt debug check af
 
 - **`dbt: command not found`**: Ensure virtualenv is activated (`source .venv/bin/activate`).
 - **`Could not find profile named 'dimfact_profile'`**: Ensure `~/.dbt/profiles.yml` contains `dimfact_profile:` (matching `profile: dimfact_profile` in `dbt_project.yml`).
-- **Port 5050 occupied**: Free port using `fuser -k 5050/tcp` or edit port in `scripts/dimfact_web.py`.
+- **Port 5050 occupied**: Set `DIMFACT_PORT=5051` (e.g. `DIMFACT_PORT=5051 python scripts/dimfact_web.py`) or free port `5050`.
 
 ---
 

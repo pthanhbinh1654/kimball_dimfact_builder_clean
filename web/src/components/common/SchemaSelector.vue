@@ -115,16 +115,26 @@ function applyNow() {
 
     <div class="form-row">
       <div class="form-group" style="flex:1">
-        <label>{{ conn.sourceSchemaTerm }} — {{ hints.input }}</label>
-        <select v-model="props.modelValue.source" @change="(e: Event) => updateSource((e.target as HTMLSelectElement).value)">
+        <label :for="`schema-source-${props.context}`">{{ conn.sourceSchemaTerm }} — {{ hints.input }}</label>
+        <select
+          :id="`schema-source-${props.context}`"
+          :name="`source_schema_${props.context}`"
+          v-model="props.modelValue.source"
+          @change="(e: Event) => updateSource((e.target as HTMLSelectElement).value)"
+        >
           <option value="">-- Chọn {{ conn.schemaTerm.toLowerCase() }} --</option>
           <option v-for="s in schemaOptions" :key="s" :value="s">{{ s }}</option>
         </select>
       </div>
 
       <div class="form-group" style="flex:1">
-        <label>{{ conn.targetSchemaTerm }} — {{ hints.output }}</label>
-        <select v-model="props.modelValue.target" @change="(e: Event) => updateTarget((e.target as HTMLSelectElement).value)">
+        <label :for="`schema-target-${props.context}`">{{ conn.targetSchemaTerm }} — {{ hints.output }}</label>
+        <select
+          :id="`schema-target-${props.context}`"
+          :name="`target_schema_${props.context}`"
+          v-model="props.modelValue.target"
+          @change="(e: Event) => updateTarget((e.target as HTMLSelectElement).value)"
+        >
           <option value="">-- Chọn {{ conn.schemaTerm.toLowerCase() }} --</option>
           <option v-for="s in schemaOptions" :key="s" :value="s">{{ s }}</option>
         </select>

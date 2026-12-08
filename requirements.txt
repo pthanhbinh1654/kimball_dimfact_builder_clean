@@ -1,0 +1,3 @@
+# Root convenience requirements file (install with dbt-postgres or dbt-mysql)
+-r scripts/requirements.txt
+dbt-postgres>=1.8

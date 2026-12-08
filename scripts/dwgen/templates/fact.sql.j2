@@ -372,11 +372,11 @@ joined as (
     coalesce(
       {{ lookup.dim_name }}.{{ q }}{{ dim_sk_col }}{{ q }},
       {% if lookup.sk_strategy in ['sequence', 'identity'] %}
-        cast(-1 as bigint)
+        cast(-1 as {{ int_type }})
       {% elif lookup.sk_strategy == 'uuid' %}
-        cast('00000000-0000-0000-0000-000000000000' as uuid)
+        cast('00000000-0000-0000-0000-000000000000' as {% if db_type == 'mysql' %}char(36){% else %}uuid{% endif %})
       {% else %}
-        cast('ffffffffffffffffffffffffffffffff' as varchar)
+        cast('ffffffffffffffffffffffffffffffff' as {{ str_type }})
       {% endif %}
     ) as {{ entity }}_sk{% if not (loop.last and not grain_columns and not degenerate_dims and not measures and not milestone_dates) %},{% endif %}
 
@@ -480,18 +480,6 @@ joined as (
 {% for bfk in bridge_fks %}
     left join {%- raw %} {{ ref('{% endraw %}{{ bfk.bridge_table }}{% raw %}') }}{% endraw %} {{ bfk.bridge_table }}
         on source.{{ q }}{{ bfk.source_key }}{{ q }} = {{ bfk.bridge_table }}.{{ q }}{{ bfk.bridge_key }}{{ q }}
-{% endfor %}
-{% endif %}
-{% if dimension_lookups %}
-    where 1=1
-{% for lookup in dimension_lookups %}
-{% set entity = lookup.dim_name | replace('dim_', '') %}
-{% set dim_sk_col = lookup.get('dim_sk_column') or ('sk_' ~ entity) %}
-{% set _lk_sk_strategy = lookup.get('sk_strategy', 'hash') %}
-{% if _lk_sk_strategy == 'hash' %}
-      and coalesce({{ lookup.dim_name }}.{{ q }}{{ dim_sk_col }}{{ q }}, cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}))
-          <> cast('ffffffffffffffffffffffffffffffff' as {{ str_type }})
-{% endif %}
 {% endfor %}
 {% endif %}
 )

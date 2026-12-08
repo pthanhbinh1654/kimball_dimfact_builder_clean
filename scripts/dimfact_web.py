@@ -39,9 +39,20 @@ from dwgen.generator.dimension import DimensionGenerator, _raw_table_name
 from dwgen.generator.fact import FactGenerator
 from dwgen.validator.engine import ValidationEngine
 
-# Initialize Flask app
+# Initialize Flask app with localhost-scoped CORS by default
 app = Flask(__name__)
-CORS(app)  # Enable CORS for frontend
+_cors_origins_env = os.environ.get("DIMFACT_CORS_ORIGINS", "").strip()
+_cors_origins = (
+    [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+    if _cors_origins_env
+    else [
+        "http://127.0.0.1:5050",
+        "http://localhost:5050",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ]
+)
+CORS(app, origins=_cors_origins)
 
 # DWGen singletons
 _dim_generator = DimensionGenerator()
@@ -261,10 +272,10 @@ def _pg_quote_ident(name: str) -> str:
 
 @app.route("/")
 def index():
-    """Serve the Vue SPA index.html (production build or dev fallback)"""
+    """Serve the Vue SPA index.html (production build)."""
     if VUE_DIST.exists() and (VUE_DIST / "index.html").exists():
         return send_from_directory(VUE_DIST, "index.html")
-    return send_from_directory(WEB_DIR, "index.html")
+    return jsonify({"error": "Frontend bundle not built. Run: cd web && npm run build"}), 503
 
 
 @app.route("/<path:path>")
@@ -321,15 +332,18 @@ def health_check():
 
 @app.route("/api/browse", methods=["GET"])
 def browse_files():
-    """Browse directories to find config files (.yml/.yaml)"""
-    import os
+    """Browse directories inside CONFIG_DIR to find config files (.yml/.yaml)."""
     dir_path = request.args.get("path", str(CONFIG_DIR))
-    
+    config_root = CONFIG_DIR.resolve()
     try:
         p = Path(dir_path).resolve()
         if not p.is_dir():
             p = p.parent
-        
+        try:
+            p.relative_to(config_root)
+        except ValueError:
+            return jsonify({"success": False, "error": "Truy cập thư mục ngoài config/ không được phép"}), 400
+
         items = []
         for entry in sorted(p.iterdir()):
             if entry.name.startswith("."):
@@ -338,11 +352,12 @@ def browse_files():
                 items.append({"name": entry.name, "path": str(entry), "type": "dir"})
             elif entry.suffix.lower() in (".yml", ".yaml"):
                 items.append({"name": entry.name, "path": str(entry), "type": "file"})
-        
+
+        parent_path = str(p.parent) if p != config_root else None
         return jsonify({
             "success": True,
             "current": str(p),
-            "parent": str(p.parent) if p.parent != p else None,
+            "parent": parent_path,
             "items": items,
         })
     except Exception as e:
@@ -355,12 +370,20 @@ def connect_database():
     global db_service, current_config, _schema_config_by_context
 
     try:
-        data = request.json
-        
-        # Load config from request or file
+        data = request.json or {}
+
+        # Load config from request or file (confined strictly to CONFIG_DIR)
         if "config_file" in data:
-            config_path = Path(data["config_file"])
-            current_config = load_config_from_file(config_path)
+            raw_cfg = str(data["config_file"] or "").strip()
+            config_path = Path(raw_cfg)
+            if not config_path.is_absolute():
+                config_path = CONFIG_DIR / config_path
+            resolved_cfg = config_path.resolve()
+            try:
+                resolved_cfg.relative_to(CONFIG_DIR.resolve())
+            except ValueError:
+                return jsonify({"success": False, "error": "config_file phải nằm trong thư mục config/"}), 400
+            current_config = load_config_from_file(resolved_cfg)
         else:
             current_config = load_config_from_dict(data)
         
@@ -770,8 +793,8 @@ def _schema_override_for_context_table(context: str, table_name: str) -> str | N
 
 
 def _safe_sql_literal(value: str) -> str:
-    """Escape SQL literal for LIKE/filter use cases."""
-    return (value or "").replace("'", "''")
+    """Escape SQL literal for LIKE/filter use cases (PostgreSQL & MySQL safe)."""
+    return (value or "").replace("\\", "\\\\").replace("'", "''")
 
 
 def _cast_text_expr(col_name: str) -> str:
@@ -2005,7 +2028,9 @@ def save_config():
         import yaml
 
         data = request.get_json() or {}
-        filename = data.get("filename", "db_config.yml")
+        filename = str(data.get("filename", "db_config.yml") or "").strip()
+        if not re.match(r"^[A-Za-z0-9_.-]+\.ya?ml$", filename) or ".." in filename:
+            return jsonify({"error": "Invalid config filename (expected <name>.yml inside config/)"}), 400
 
         config_data = {
             "database": {
@@ -2021,8 +2046,12 @@ def save_config():
         if current_config.source_schema:
             config_data["database"]["source_schema"] = current_config.source_schema
 
-        save_path = CONFIG_DIR / filename
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        save_path = (CONFIG_DIR / filename).resolve()
+        try:
+            save_path.relative_to(CONFIG_DIR.resolve())
+        except ValueError:
+            return jsonify({"error": "Config path must stay inside config/"}), 400
         save_path.write_text(
             yaml.dump(config_data, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
@@ -2302,13 +2331,18 @@ def run_execution_file():
             sql_content = raw_sql
             exec_target = "Custom SQL"
         else:
-            # Execute from file
-            full_path = Path("models") / filepath
-            if not full_path.exists() or full_path.suffix != ".sql":
+            # Execute from file (strictly confined inside MODELS_DIR)
+            models_root = MODELS_DIR.resolve()
+            full_path = (MODELS_DIR / str(filepath)).resolve()
+            try:
+                full_path.relative_to(models_root)
+            except ValueError:
+                return jsonify({"success": False, "error": "Invalid filepath outside models/"}), 400
+            if not full_path.is_file() or full_path.suffix != ".sql":
                 return jsonify({"success": False, "error": f"File not found: {filepath}"}), 404
-                
+
             sql_content = full_path.read_text(encoding="utf-8")
-            exec_target = filepath
+            exec_target = str(filepath)
             
         if not sql_content.strip():
             return jsonify({"success": False, "error": "SQL content is empty"}), 400
@@ -2972,6 +3006,8 @@ def dbt_run_model():
             stdout=PIPE,
             stderr=PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
         success = proc.returncode == 0
@@ -3206,12 +3242,15 @@ def api_test_lab_replay_range():
             )
         )
 
-        cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", select_expr, "--vars", vars_json]
+        select_tokens = shlex.split(select_expr) if select_expr else []
+        cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", *select_tokens, "--vars", vars_json]
         proc = run(
             cmd,
             stdout=PIPE,
             stderr=PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
         )
 
@@ -3239,8 +3278,8 @@ def api_test_lab_replay_range():
 
         run_tests = bool(data.get("run_tests", False))
         if success and run_tests:
-            cmd2 = ["dbt", "test", "--project-dir", str(PROJECT_ROOT), "--select", select_expr, "--vars", vars_json]
-            proc2 = run(cmd2, stdout=PIPE, stderr=PIPE, text=True, env=env)
+            cmd2 = ["dbt", "test", "--project-dir", str(PROJECT_ROOT), "--select", *select_tokens, "--vars", vars_json]
+            proc2 = run(cmd2, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8", errors="replace", env=env)
             # Don’t fail hard on tests: return extra info.
             body["test"] = {
                 "success": proc2.returncode == 0,
@@ -3283,7 +3322,7 @@ def api_test_lab_state_diff():
         baseline_rows = data.get("baseline_rows") or []
         if not isinstance(baseline_rows, list):
             return jsonify({"success": False, "error": "baseline_rows phải là array"}), 400
-        if pipeline_name and not re.match(r"^[A-Za-z0-9_.\\-]+$", pipeline_name):
+        if pipeline_name and not re.match(r"^[A-Za-z0-9_.-]+$", pipeline_name):
             return jsonify({"success": False, "error": "pipeline_name không hợp lệ"}), 400
 
         md_schema = _resolve_metadata_schema()
@@ -3371,12 +3410,28 @@ def api_test_lab_idempotency_check():
 
     md_schema = _resolve_metadata_schema()
     pipeline_name = (data.get("pipeline_name") or "").strip()
-    limit = int(data.get("limit") or 500)
+    if pipeline_name and not re.match(r"^[A-Za-z0-9_.-]+$", pipeline_name):
+        return jsonify({"success": False, "error": "pipeline_name không hợp lệ"}), 400
+    try:
+        limit = int(data.get("limit") or 500)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "limit không hợp lệ"}), 400
 
     from_log_file = data.get("from_log_file")
     from_log_pos = data.get("from_log_pos")
     to_log_file = data.get("to_log_file")
     to_log_pos = data.get("to_log_pos")
+    try:
+        if from_log_file is not None:
+            from_log_file = int(from_log_file)
+        if from_log_pos is not None:
+            from_log_pos = int(from_log_pos)
+        if to_log_file is not None:
+            to_log_file = int(to_log_file)
+        if to_log_pos is not None:
+            to_log_pos = int(to_log_pos)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "from/to log_file và log_pos phải là số nguyên"}), 400
 
     sources_backup: tuple[bool, str] | None = None
     temp_profile_dir: tempfile.TemporaryDirectory | None = None
@@ -3427,8 +3482,9 @@ def api_test_lab_idempotency_check():
                     },
                 )
             )
-            cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", select_expr, "--vars", vars_json]
-            proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, env=env)
+            select_tokens = shlex.split(select_expr) if select_expr else []
+            cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", *select_tokens, "--vars", vars_json]
+            proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8", errors="replace", env=env)
             run_result = {
                 "tag": tag,
                 "success": proc.returncode == 0,
@@ -3438,7 +3494,15 @@ def api_test_lab_idempotency_check():
                 "batch_id": run_batch_id,
             }
             if run_tests and proc.returncode == 0:
-                tproc = run(["dbt", "test", "--project-dir", str(PROJECT_ROOT), "--select", select_expr, "--vars", vars_json], stdout=PIPE, stderr=PIPE, text=True, env=env)
+                tproc = run(
+                    ["dbt", "test", "--project-dir", str(PROJECT_ROOT), "--select", *select_tokens, "--vars", vars_json],
+                    stdout=PIPE,
+                    stderr=PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                )
                 run_result["test"] = {
                     "success": tproc.returncode == 0,
                     "exit_code": tproc.returncode,
@@ -3553,14 +3617,14 @@ def dbt_test_model():
 
         cmd = ["dbt", "test", "--project-dir", str(PROJECT_ROOT)]
         if select_expr:
-            cmd += ["--select", select_expr]
+            cmd += ["--select", *shlex.split(select_expr)]
         if current_config:
             select_hint = (select_expr or "").strip().lower()
             context = "staging" if select_hint.startswith("stg_") else "fact" if select_hint.startswith("fact_") else "dimension"
             cfg = _get_config_for_context(context)
             cmd += ["--vars", _agent_json.dumps(_build_dbt_vars(context, cfg=cfg))]
 
-        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, env=env)
+        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8", errors="replace", env=env)
         success = proc.returncode == 0
 
         clean_stdout = _strip_ansi(proc.stdout or "")
@@ -3673,14 +3737,14 @@ def dbt_compile_model():
 
         cmd = ["dbt", "compile", "--project-dir", str(PROJECT_ROOT)]
         if select_expr:
-            cmd += ["--select", select_expr]
+            cmd += ["--select", *shlex.split(select_expr)]
         if current_config:
             select_hint = (select_expr or "").strip().lower()
             context = "staging" if select_hint.startswith("stg_") else "fact" if select_hint.startswith("fact_") else "dimension"
             cfg = _get_config_for_context(context)
             cmd += ["--vars", _agent_json.dumps(_build_dbt_vars(context, cfg=cfg))]
 
-        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, env=env)
+        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8", errors="replace", env=env)
         success = proc.returncode == 0
 
         clean_stdout = _strip_ansi(proc.stdout or "")
@@ -3771,15 +3835,14 @@ def dbt_write_and_run():
     # reuse the latest successful staging batch_id so dim/fact filters on etl_batch_id match.
     if kind in ("dimension", "fact") and not requested_batch_id and db_service is not None:
         try:
-            meta_schema = (current_config.metadata_schema if current_config else None) or (
-                (current_config.schema if current_config else "dimfact") + "_meta"
-            )
-            latest = db_service._execute(
-                f"select batch_id from {meta_schema}.etl_batch_history where status = 'SUCCESS' order by updated_at desc limit 1"
-            )
-            if latest and latest[0] and latest[0][0]:
-                batch_id = str(latest[0][0]).strip()
-                dbt_run_id = batch_id
+            meta_schema = _resolve_metadata_schema()
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", meta_schema):
+                latest = db_service._execute(
+                    f"select batch_id from {meta_schema}.etl_batch_history where status = 'SUCCESS' order by updated_at desc limit 1"
+                )
+                if latest and latest[0] and latest[0][0]:
+                    batch_id = str(latest[0][0]).strip()
+                    dbt_run_id = batch_id
         except Exception:
             # Fallback to generated batch_id if metadata lookup fails.
             pass
@@ -3787,16 +3850,20 @@ def dbt_write_and_run():
     models_to_run = []
     if kind == "staging" and "models" in data:
         for m in data["models"]:
-            name = m.get("name")
+            name = (m.get("name") or "").strip()
             sql = m.get("sql")
             if not name or sql is None:
                 continue
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+                return jsonify({"success": False, "error": f"Tên model không hợp lệ: {name!r}"}), 400
             models_to_run.append((name, sql))
     else:
-        name = data.get("name")
+        name = (data.get("name") or "").strip()
         sql = data.get("sql")
         if not name or sql is None:
             return jsonify({"success": False, "error": "Thiếu 'name' hoặc 'sql'"}), 400
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+            return jsonify({"success": False, "error": f"Tên model không hợp lệ: {name!r}"}), 400
         models_to_run.append((name, sql))
 
     if not models_to_run:
@@ -3936,8 +4003,9 @@ def dbt_write_and_run():
             vars_obj["dimfact_runtime_disable_incremental"] = True
         vars_json = _agent_json.dumps(vars_obj)
 
-        cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", select_expr, "--vars", vars_json]
-        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, env=env)
+        select_tokens = shlex.split(select_expr) if select_expr else []
+        cmd = ["dbt", "run", "--project-dir", str(PROJECT_ROOT), "--select", *select_tokens, "--vars", vars_json]
+        proc = run(cmd, stdout=PIPE, stderr=PIPE, text=True, encoding="utf-8", errors="replace", env=env)
         success = proc.returncode == 0
         error_msg = None if success else _dbt_error_from_output(
             proc.stdout or "", proc.stderr or "", proc.returncode
@@ -4592,16 +4660,30 @@ def _build_column_lineage(model_name: str, deep: bool = True, max_depth: int = 5
             alias_map[alias] = f"source:{src_name}.{src_table}"
 
         mappings = []
+        seen_outputs: set[str] = set()
+        sql_type_keywords = {
+            "bigint", "integer", "int", "smallint", "varchar", "text", "char",
+            "numeric", "decimal", "boolean", "bool", "timestamp", "date",
+            "datetime", "uuid", "signed", "float", "double", "real",
+        }
         expr_alias_re = re.compile(r"([^\n,]+?)\s+as\s+\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
         src_col_re = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\.\"?([A-Za-z_][A-Za-z0-9_]*)\"?")
 
         for expr, out_col in expr_alias_re.findall(sql):
             expr_clean = " ".join((expr or "").split())
+            # Ignore inner CAST(... AS <type>) fragments and duplicate CTE projections
+            if out_col.lower() in sql_type_keywords:
+                continue
+            if expr_clean.count("(") != expr_clean.count(")"):
+                continue
+            if out_col in seen_outputs:
+                continue
             refs = []
             for alias, col in src_col_re.findall(expr_clean):
                 upstream = alias_map.get(alias, alias)
                 refs.append({"upstream": upstream, "column": col})
             if refs:
+                seen_outputs.add(out_col)
                 mappings.append({
                     "output_column": out_col,
                     "expression": expr_clean,
@@ -4933,6 +5015,8 @@ def api_docs_generate():
                     stdout=PIPE,
                     stderr=PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     env=env,
                 )
                 artifacts["dbt_docs"] = {
@@ -5435,7 +5519,12 @@ def api_lineage():
     table_count = 0
     try:
         if db_service is not None:
-            tables = db_service.list_tables()
+            stg_src_schema = (
+                (_schema_config_by_context.get("staging") or {}).get("source_schema")
+                or (current_config.source_schema if current_config else None)
+                or None
+            )
+            tables = db_service.list_tables(schema_override=stg_src_schema) if stg_src_schema else db_service.list_tables()
             table_count = len(tables) if tables else 0
     except Exception:
         pass
@@ -5569,13 +5658,66 @@ def _guess_pipeline_command_type(command: str) -> str:
 
 
 def _normalize_pipeline_command(command: str) -> list[str]:
-    cmd_parts = shlex.split(command)
+    """Parse and strictly allowlist dbt CLI commands for Pipeline Runner."""
+    raw = (command or "").strip()
+    if not raw:
+        raise ValueError("Empty command")
+    if any(ch in raw for ch in (";", "|", "&", "`", "$", "\n", "\r")) or ".." in raw:
+        raise ValueError("Command contains forbidden shell/path characters")
+
+    cmd_parts = shlex.split(raw)
     if not cmd_parts:
         raise ValueError("Empty command")
     if cmd_parts[0] != "dbt":
         cmd_parts = ["dbt"] + cmd_parts
-    if "--project-dir" not in cmd_parts:
-        cmd_parts += ["--project-dir", str(PROJECT_ROOT)]
+
+    allowed_subcommands = {"run", "test", "compile", "build", "ls", "list"}
+    if len(cmd_parts) < 2 or cmd_parts[1] not in allowed_subcommands:
+        raise ValueError(f"Unsupported dbt subcommand: {cmd_parts[1] if len(cmd_parts) > 1 else ''!r}")
+
+    allowed_value_flags = {"--select", "-s", "--exclude", "--vars", "--threads", "-t", "--target"}
+    allowed_bool_flags = {"--full-refresh", "--fail-fast", "--store-failures", "--no-partial-parse"}
+    selector_re = re.compile(r"^[+@]?[A-Za-z0-9_.:/*\-]+[+]?$")
+
+    i = 2
+    while i < len(cmd_parts):
+        tok = cmd_parts[i]
+        if tok in allowed_bool_flags:
+            i += 1
+            continue
+        if tok in allowed_value_flags:
+            if i + 1 >= len(cmd_parts):
+                raise ValueError(f"Flag {tok} requires a value")
+            val = cmd_parts[i + 1]
+            if tok == "--vars":
+                try:
+                    parsed_vars = _agent_json.loads(val)
+                    if not isinstance(parsed_vars, dict):
+                        raise ValueError("--vars must be a JSON object")
+                except Exception as exc:
+                    raise ValueError(f"Invalid JSON in --vars: {exc}") from exc
+                i += 2
+            elif tok == "--threads":
+                if not val.isdigit() or not (1 <= int(val) <= 16):
+                    raise ValueError("--threads must be an integer between 1 and 16")
+                i += 2
+            elif tok in ("--select", "-s", "--exclude"):
+                j = i + 1
+                if j >= len(cmd_parts) or cmd_parts[j].startswith("-"):
+                    raise ValueError(f"Flag {tok} requires at least one selector")
+                while j < len(cmd_parts) and not cmd_parts[j].startswith("-"):
+                    if not selector_re.match(cmd_parts[j]) or ".." in cmd_parts[j]:
+                        raise ValueError(f"Invalid dbt selector: {cmd_parts[j]!r}")
+                    j += 1
+                i = j
+            else:
+                if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", val):
+                    raise ValueError(f"Invalid value for {tok}: {val!r}")
+                i += 2
+            continue
+        raise ValueError(f"Disallowed dbt argument/flag: {tok!r}")
+
+    cmd_parts += ["--project-dir", str(PROJECT_ROOT)]
     return cmd_parts
 
 
@@ -5773,8 +5915,11 @@ def _start_pipeline_run_async(
                     temp_profile_dir.cleanup()
                 except Exception:
                     pass
-        if sources_backup is not None:
-            _restore_text_file(MODELS_DIR / "sources.yml", sources_backup[0], sources_backup[1])
+            if sources_backup is not None:
+                _restore_text_file(MODELS_DIR / "sources.yml", sources_backup[0], sources_backup[1])
+
+    threading.Thread(target=_run_bg, daemon=True).start()
+    return run_id
 
 
 @app.route("/api/dbt/run-sql", methods=["POST"])
@@ -5798,6 +5943,13 @@ def dbt_run_raw_sql():
     input_schema = (data.get("input_schema") or "").strip() or None
     output_schema = (data.get("output_schema") or "").strip() or None
     target_name = (data.get("target_name") or "").strip() or None
+    for field_name, field_val in (
+        ("input_schema", input_schema),
+        ("output_schema", output_schema),
+        ("target_name", target_name),
+    ):
+        if field_val and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", field_val):
+            return jsonify({"success": False, "error": f"{field_name} không hợp lệ: {field_val!r}"}), 400
     relation_mode = (data.get("relation_mode") or "safe").strip().lower() or "safe"
     if relation_mode not in ("safe", "overwrite", "append"):
         return jsonify({
@@ -5813,6 +5965,14 @@ def dbt_run_raw_sql():
         }), 200
 
     env = {**os.environ, "PYTHONWARNINGS": "ignore"}
+    temp_profile_dir: tempfile.TemporaryDirectory | None = None
+    if current_config is not None:
+        try:
+            temp_profile_dir = _build_temp_profile_dir()
+            env["DBT_PROFILES_DIR"] = temp_profile_dir.name
+        except Exception:
+            temp_profile_dir = None
+
     cmd: list[str] = [sys.executable, str(script_path), "--dbt"]
     if input_schema:
         cmd += ["--input-schema", input_schema]
@@ -5833,6 +5993,8 @@ def dbt_run_raw_sql():
             stdout=PIPE,
             stderr=PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=300,
         )
     except FileNotFoundError:
@@ -5850,6 +6012,12 @@ def dbt_run_raw_sql():
             "success": False,
             "error": f"Lỗi nội bộ khi chạy sql_runner.py: {e}",
         }), 200
+    finally:
+        if temp_profile_dir is not None:
+            try:
+                temp_profile_dir.cleanup()
+            except Exception:
+                pass
 
     clean_stdout = _strip_ansi(proc.stdout or "")
     clean_stderr = _strip_ansi(proc.stderr or "")
@@ -5869,9 +6037,6 @@ def dbt_run_raw_sql():
     # Luôn trả 200 để frontend nhận đầy đủ log; success=false thể hiện trạng thái lỗi.
     return jsonify(body), 200
 
-    threading.Thread(target=_run_bg, daemon=True).start()
-    return run_id
-
 
 @app.route("/api/pipeline/run", methods=["POST"])
 def api_pipeline_run():
@@ -5885,6 +6050,10 @@ def api_pipeline_run():
 
     if not command:
         return jsonify({"error": "Missing command"}), 400
+    try:
+        _normalize_pipeline_command(command)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     run_id = _start_pipeline_run_async(command, run_tests, allow_project_mutation, batch_id=batch_id, dbt_run_id=dbt_run_id)
     return jsonify({"run_id": run_id, "status": "started"})
@@ -5951,8 +6120,12 @@ if __name__ == "__main__":
     print("=" * 60)
     print(f"📂 Web directory: {WEB_DIR}")
     vue_dist_ready = VUE_DIST.exists() and (VUE_DIST / "index.html").exists()
+    dbt_bin = shutil.which("dbt")
     print(
-        f"🎨 Vue dist: {'✓ ready' if vue_dist_ready else '✗ not built (cd web && npm run build:dist hoặc npm run build)'}"
+        f"🎨 Vue dist: {'✓ ready' if vue_dist_ready else '✗ not built (chạy: cd web && npm run build)'}"
+    )
+    print(
+        f"⚙️  dbt CLI: {'✓ ' + dbt_bin if dbt_bin else '✗ not found (chạy: pip install dbt-postgres)'}"
     )
     print(f"🌐 Open browser: http://{host}:{port} (debug={'ON' if debug_enabled else 'OFF'})")
     print("=" * 60)

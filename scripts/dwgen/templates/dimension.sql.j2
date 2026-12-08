@@ -617,8 +617,8 @@ transformed as (
 
 unknown_record as (
     select
-        cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}) as {{ q_sk }},
-{% set bk_type = attribute_types.get(business_key, 'varchar') %}
+        {% if sk_strategy in ['sequence', 'identity'] %}cast(-1 as {{ int_type }}){% elif sk_strategy == 'uuid' %}cast('00000000-0000-0000-0000-000000000000' as {{ sk_sql_type }}){% else %}cast('ffffffffffffffffffffffffffffffff' as {{ str_type }}){% endif %} as {{ q_sk }},
+{% set bk_type = attribute_types.get(business_key, 'varchar') | lower %}
 {% if 'int' in bk_type or 'numeric' in bk_type or 'bigint' in bk_type or 'smallint' in bk_type %}
         cast(-1 as {{ int_type }}) as {{ business_key }}_nk,
 {% else %}
@@ -631,11 +631,17 @@ unknown_record as (
         cast(null as {{ str_type }}) as {{ q }}previous_{{ attr }}{{ q }},
         cast(null as {{ ts_type }}) as {{ q }}{{ attr }}_effective_date{{ q }},
 {% else %}
-{% set atype = attribute_types.get(attr, 'varchar') %}
-{% if 'int' in atype or 'numeric' in atype or 'bigint' in atype %}
+{% set atype = attribute_types.get(attr, 'varchar') | lower %}
+{% if 'bool' in atype %}
+        cast(null as {% if db_type == 'mysql' %}signed{% else %}boolean{% endif %}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'numeric' in atype or 'decimal' in atype or 'float' in atype or 'double' in atype or 'real' in atype %}
+        cast(null as {% if db_type == 'mysql' %}decimal(18,4){% else %}numeric{% endif %}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'int' in atype or 'bigint' in atype %}
         cast(-1 as {{ int_type }}) as {{ q }}{{ attr }}{{ q }},
-{% elif 'timestamp' in atype or 'date' in atype %}
+{% elif 'timestamp' in atype or 'datetime' in atype %}
         cast(null as {{ ts_type }}) as {{ q }}{{ attr }}{{ q }},
+{% elif 'date' in atype %}
+        cast(null as date) as {{ q }}{{ attr }}{{ q }},
 {% else %}
         cast(null as {{ str_type }}) as {{ q }}{{ attr }}{{ q }},
 {% endif %}

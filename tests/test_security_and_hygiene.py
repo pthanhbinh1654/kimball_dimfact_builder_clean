@@ -101,6 +101,90 @@ class TestSecurityAndHygiene(unittest.TestCase):
             self.assertEqual(r.status_code, 200, f"{endpoint} returned {r.status_code}")
             self.assertIsInstance(r.get_json(), dict)
 
+        # P0-2: Path traversal blocked on browse, connect(config_file), write-and-run
+        self.assertEqual(client.get("/api/browse?path=..").status_code, 400)
+        self.assertEqual(
+            client.post("/api/connect", json={"config_file": "../dbt_project.yml"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/dbt/write-and-run",
+                json={"kind": "dimension", "name": "../../evil_model", "sql": "select 1"},
+            ).status_code,
+            400,
+        )
+
+        # P0-3: dbt CLI command/flag injection blocked on /api/pipeline/run & /api/dbt/run-sql
+        for bad_cmd in (
+            "dbt run-operation evil_macro",
+            "dbt run --profiles-dir /tmp/evil",
+            "dbt run --project-dir /tmp/evil",
+            "dbt run --select ../secret",
+            "dbt run; whoami",
+        ):
+            r_bad = client.post("/api/pipeline/run", json={"command": bad_cmd})
+            self.assertEqual(r_bad.status_code, 400, f"Expected 400 for {bad_cmd!r}, got {r_bad.status_code}")
+
+        self.assertEqual(
+            client.post(
+                "/api/dbt/run-sql",
+                json={"sql_text": "select 1", "input_schema": "--evil-flag"},
+            ).status_code,
+            400,
+        )
+
+        # P0-1: Valid pipeline command returns non-null run_id, starts bg thread, and finishes cleanly
+        import time as _time
+        from unittest.mock import patch
+
+        with patch.object(dimfact_web, "_run_command_live", return_value=(0, "Done. PASS=1 WARN=0 ERROR=0")):
+            r_pipe = client.post("/api/pipeline/run", json={"command": "dbt ls"})
+            self.assertEqual(r_pipe.status_code, 200)
+            pipe_data = r_pipe.get_json() or {}
+            run_id = pipe_data.get("run_id")
+            self.assertTrue(run_id, "Expected non-null run_id from /api/pipeline/run")
+            status = "running"
+            for _ in range(50):
+                log_resp = client.get(f"/api/pipeline/logs/{run_id}")
+                self.assertEqual(log_resp.status_code, 200)
+                status = (log_resp.get_json() or {}).get("status", "")
+                if status != "running":
+                    break
+                _time.sleep(0.05)
+            self.assertEqual(status, "done")
+
+        # P0-4: _safe_sql_literal escapes both backslashes and single quotes
+        self.assertEqual(dimfact_web._safe_sql_literal("a\\'b"), "a\\\\''b")
+
+    def test_fact_hash_sk_preserves_orphan_facts(self):
+        if str(SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_DIR))
+        from dwgen.generator.fact import FactGenerator
+
+        sql, _ = FactGenerator().generate_from_raw(
+            fact_name="fact_sales",
+            source_tables=["stg_raw_orders"],
+            grain_columns=["order_id"],
+            measure_columns=["total_amount"],
+            dimension_mappings=[
+                {
+                    "dim_name": "dim_customers",
+                    "dim_sk_column": "sk_customers",
+                    "dim_lookup_column": "customer_id_nk",
+                    "source_column": "customer_id",
+                    "sk_strategy": "hash",
+                    "is_scd2": True,
+                }
+            ],
+            dimension_schema="dw",
+            source_schema="stg",
+            staging_snapshot_pipeline=True,
+            db_type="postgres",
+        )
+        self.assertIn("cast('ffffffffffffffffffffffffffffffff' as varchar)", sql)
+        self.assertNotIn("<> cast('ffffffffffffffffffffffffffffffff'", sql)
+
 
 if __name__ == "__main__":
     unittest.main()

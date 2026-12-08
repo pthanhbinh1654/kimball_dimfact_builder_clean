@@ -56,7 +56,7 @@ def _connect(host: str, port: int, user: str, password: str, db: str | None = No
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MySQL dbt temp-table cleanup & diagnostics")
     parser.add_argument("--host", default=os.environ.get("MYSQL_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("MYSQL_PORT", "3306")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("MYSQL_PORT") or "3306"))
     parser.add_argument("--user", default=os.environ.get("MYSQL_USER", ""))
     parser.add_argument("--password", default=os.environ.get("MYSQL_PASSWORD", ""))
     parser.add_argument("--source-db", default=os.environ.get("MYSQL_SOURCE_DB", ""))

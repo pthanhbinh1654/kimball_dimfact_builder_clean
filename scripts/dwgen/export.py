@@ -109,18 +109,29 @@ def export_models(
         "cleanup": None,
     }
 
+    import re as _re
+    _valid_model_re = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
     # 1. Dimensions - SQL từ session (đã generate bởi preview)
     for d in session_dimensions:
-        name, sql = d.get("name"), d.get("sql", "")
+        name, sql = (d.get("name") or "").strip(), d.get("sql", "")
         if name and sql:
-            (dim_dir / f"{name}.sql").write_text(sql, encoding="utf-8")
+            if not _valid_model_re.match(name):
+                raise ValueError(f"Invalid dimension model name: {name!r}")
+            target = (dim_dir / f"{name}.sql").resolve()
+            target.relative_to(dim_dir.resolve())
+            target.write_text(sql, encoding="utf-8")
             exported["dimensions"].append(f"{name}.sql")
 
     # 2. Facts
     for f in session_facts:
-        name, sql = f.get("name"), f.get("sql", "")
+        name, sql = (f.get("name") or "").strip(), f.get("sql", "")
         if name and sql:
-            (fact_dir / f"{name}.sql").write_text(sql, encoding="utf-8")
+            if not _valid_model_re.match(name):
+                raise ValueError(f"Invalid fact model name: {name!r}")
+            target = (fact_dir / f"{name}.sql").resolve()
+            target.relative_to(fact_dir.resolve())
+            target.write_text(sql, encoding="utf-8")
             exported["facts"].append(f"{name}.sql")
 
     # 3. Staging - generate từ source_tables khi có DB (tuỳ chọn)

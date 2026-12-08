@@ -1059,10 +1059,10 @@ async function runDbtAllTables() {
     <SchemaSelector v-model="schemaConfig" context="staging" />
 
     <p class="stg-naming-hint">
-      <strong>Quy uoc ten staging (co dinh):</strong> mot bang nguon → model
-      <code>stg_&lt;ten bang&gt;</code> (file <code>models/staging/stg_….sql</code>;
-      <code>dbt run --select</code> / Airflow dung dung ten do).
-      O tab Dimension va Fact ban co the <em>dat ten model</em> (<code>dim_</code> / <code>fact_</code>) — ten do vua la file SQL vua la relation mac dinh trong DB.
+      <strong>Quy ước tên staging (cố định):</strong> mỗi bảng nguồn → model
+      <code>stg_&lt;tên bảng&gt;</code> (file <code>models/staging/stg_….sql</code>;
+      <code>dbt run --select</code> / Airflow dùng đúng tên đó).
+      Ở tab Dimension và Fact bạn có thể <em>đặt tên model</em> (<code>dim_</code> / <code>fact_</code>) — tên đó vừa là file SQL vừa là tên bảng mặc định trong DB.
     </p>
 
     <!-- Bước 1: chỉ chọn bảng -->
@@ -1082,7 +1082,14 @@ async function runDbtAllTables() {
       <div class="source-list">
         <div v-for="(_, i) in selectedTables" :key="i" class="source-row">
           <span v-if="selectedTables.length > 1" class="row-label">#{{ i + 1 }}</span>
-          <select v-model="selectedTables[i]" class="source-select" :disabled="db.loading">
+          <select
+            :id="`stg-source-table-${i}`"
+            :name="`stg_source_table_${i}`"
+            :aria-label="`Chọn bảng nguồn #${i + 1}`"
+            v-model="selectedTables[i]"
+            class="source-select"
+            :disabled="db.loading"
+          >
             <option value="">-- Chọn bảng --</option>
             <option v-for="t in availableTablesForRow(i)" :key="t" :value="t">{{ t }}</option>
           </select>
@@ -1117,8 +1124,8 @@ async function runDbtAllTables() {
       </div>
       <div class="model-grid">
         <div class="form-group">
-          <label>Materialization</label>
-          <select v-model="staging.config.materialization" class="full-width">
+          <label for="stg-materialization">Materialization</label>
+          <select id="stg-materialization" name="stg_materialization" v-model="staging.config.materialization" class="full-width">
             <option value="incremental">Incremental</option>
             <option value="table">Table</option>
             <option value="view">View</option>

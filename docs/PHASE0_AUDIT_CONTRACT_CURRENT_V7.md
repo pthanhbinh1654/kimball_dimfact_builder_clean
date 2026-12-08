@@ -1,6 +1,6 @@
 ## Phase 0 Audit — Current implementation vs Kimchinam v7 (Contract)
 
-Reference: [`stagingdimfact/deploy/Kimchinam.md`](stagingdimfact/deploy/Kimchinam.md)
+Reference: `Kimchinam.md` (archived design reference)
 
 ### 0) Contract (v7) — what must be true
 From Kimchinam v7:
@@ -18,7 +18,7 @@ From Kimchinam v7:
 ### 1) Current implementation — evidence map (code-level)
 
 #### 1.1 Metadata layer
-* Macros: [`stagingdimfact/deploy/macros/etl_metadata.sql`](stagingdimfact/deploy/macros/etl_metadata.sql)
+* Macros: [`macros/etl_metadata.sql`](../macros/etl_metadata.sql)
   * `etl_cdc_watermark(source_table, last_cursor, last_log_pos, last_sync_ts)`
   * `etl_batch_history(batch_id, run_id, status, max_cdc_cursor_in_batch, max_cdc_updated_at)`
   * Watermark update macro: `upsert_etl_cdc_watermark_from_relation(...)`
@@ -28,9 +28,9 @@ Evidence:
 * Batch history is updated from relation (`max(_ab_cdc_cursor)`, `max(cdc_updated_at)`).
 
 #### 1.2 Staging generator + template
-* Generator: [`stagingdimfact/deploy/scripts/dwgen/generator/staging.py`](stagingdimfact/deploy/scripts/dwgen/generator/staging.py)
-* Template (latest/join-safe): [`stagingdimfact/deploy/scripts/dwgen/templates/staging_latest.sql.j2`](stagingdimfact/deploy/scripts/dwgen/templates/staging_latest.sql.j2)
-* Optional legacy history template exists: [`stagingdimfact/deploy/scripts/dwgen/templates/staging_history.sql.j2`](stagingdimfact/deploy/scripts/dwgen/templates/staging_history.sql.j2)
+* Generator: [`scripts/dwgen/generator/staging.py`](../scripts/dwgen/generator/staging.py)
+* Template (latest/join-safe): [`scripts/dwgen/templates/staging_latest.sql.j2`](../scripts/dwgen/templates/staging_latest.sql.j2)
+* Optional legacy history template exists: [`scripts/dwgen/templates/staging_history.sql.j2`](../scripts/dwgen/templates/staging_history.sql.j2)
 
 Evidence:
 * `staging_latest.sql.j2`:
@@ -45,8 +45,8 @@ Conclusion:
 * Current deploy path strongly behaves as “latest-dedup staging”, not “append-only event stream staging” as required by Kimchinam v7.
 
 #### 1.3 Dim generator + template
-* Generator: [`stagingdimfact/deploy/scripts/dwgen/generator/dimension.py`](stagingdimfact/deploy/scripts/dwgen/generator/dimension.py)
-* Template: [`stagingdimfact/deploy/scripts/dwgen/templates/dimension.sql.j2`](stagingdimfact/deploy/scripts/dwgen/templates/dimension.sql.j2)
+* Generator: [`scripts/dwgen/generator/dimension.py`](../scripts/dwgen/generator/dimension.py)
+* Template: [`scripts/dwgen/templates/dimension.sql.j2`](../scripts/dwgen/templates/dimension.sql.j2)
 
 Evidence:
 * Dim joins staging input via dbt `source(source_name, stg_...)` (recent hardening).
@@ -58,8 +58,8 @@ Conclusion:
 * Dim is not “event-driven ordered apply” at log_file/log_pos granularity; it is “change detection vs staged_latest” at natural key level.
 
 #### 1.4 Fact generator + template
-* Generator: [`stagingdimfact/deploy/scripts/dwgen/generator/fact.py`](stagingdimfact/deploy/scripts/dwgen/generator/fact.py)
-* Template: [`stagingdimfact/deploy/scripts/dwgen/templates/fact.sql.j2`](stagingdimfact/deploy/scripts/dwgen/templates/fact.sql.j2)
+* Generator: [`scripts/dwgen/generator/fact.py`](../scripts/dwgen/generator/fact.py)
+* Template: [`scripts/dwgen/templates/fact.sql.j2`](../scripts/dwgen/templates/fact.sql.j2)
 
 Evidence:
 * Fact source reads staging via dbt `ref(stg_...)` in deploy template.

@@ -125,7 +125,10 @@ class DatabaseService:
                 dbname=cfg.database,
             )
             cur = conn.cursor()
-            cur.execute(f"SET search_path TO {cfg.schema}")
+            if cfg.schema:
+                if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", cfg.schema):
+                    raise ValueError(f"Invalid PostgreSQL schema identifier: {cfg.schema!r}")
+                cur.execute(f'SET search_path TO "{cfg.schema}"')
             
         elif cfg.dbtype == "mysql":
             if not mysql:
@@ -714,19 +717,32 @@ def _discover_polymorphic_values(
     """
     Query distinct values from type column to suggest valid polymorphic types.
     """
+    ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    if not table or not ident_re.match(table) or not type_column or not ident_re.match(type_column):
+        return []
+    safe_limit = max(1, min(200, int(limit or 20)))
     try:
-        # Build query based on DBMS type
+        # Build query based on DBMS type with validated identifiers
         if db.db_type == "postgres":
-            query = f"SELECT DISTINCT {type_column} FROM {db.schema}.{table} WHERE {type_column} IS NOT NULL ORDER BY {type_column} LIMIT {limit}"
+            if not db.schema or not ident_re.match(db.schema):
+                return []
+            query = f'SELECT DISTINCT "{type_column}" FROM "{db.schema}"."{table}" WHERE "{type_column}" IS NOT NULL ORDER BY "{type_column}" LIMIT {safe_limit}'
         elif db.db_type == "mysql":
-            query = f"SELECT DISTINCT {type_column} FROM {db.database}.{table} WHERE {type_column} IS NOT NULL ORDER BY {type_column} LIMIT {limit}"
+            if not db.database or not ident_re.match(db.database):
+                return []
+            query = f"SELECT DISTINCT `{type_column}` FROM `{db.database}`.`{table}` WHERE `{type_column}` IS NOT NULL ORDER BY `{type_column}` LIMIT {safe_limit}"
         elif db.db_type == "sqlserver":
-            query = f"SELECT DISTINCT TOP {limit} {type_column} FROM {db.schema}.{table} WHERE {type_column} IS NOT NULL ORDER BY {type_column}"
+            if not db.schema or not ident_re.match(db.schema):
+                return []
+            query = f"SELECT DISTINCT TOP {safe_limit} [{type_column}] FROM [{db.schema}].[{table}] WHERE [{type_column}] IS NOT NULL ORDER BY [{type_column}]"
         elif db.db_type == "snowflake":
-            query = f"SELECT DISTINCT {type_column} FROM {db.database}.{db.schema}.{table} WHERE {type_column} IS NOT NULL ORDER BY {type_column} LIMIT {limit}"
+            if not db.database or not ident_re.match(db.database) or not db.schema or not ident_re.match(db.schema):
+                return []
+            query = f'SELECT DISTINCT "{type_column}" FROM "{db.database}"."{db.schema}"."{table}" WHERE "{type_column}" IS NOT NULL ORDER BY "{type_column}" LIMIT {safe_limit}'
         elif db.db_type == "bigquery":
-            clean_table = table.replace('`', '')
-            query = f"SELECT DISTINCT {type_column} FROM `{db.database}.{db.schema}.{clean_table}` WHERE {type_column} IS NOT NULL ORDER BY {type_column} LIMIT {limit}"
+            if not db.database or not ident_re.match(db.database) or not db.schema or not ident_re.match(db.schema):
+                return []
+            query = f"SELECT DISTINCT `{type_column}` FROM `{db.database}.{db.schema}.{table}` WHERE `{type_column}` IS NOT NULL ORDER BY `{type_column}` LIMIT {safe_limit}"
         else:
             return []
         

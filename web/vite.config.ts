@@ -10,7 +10,7 @@ export default defineConfig({
     },
   },
   server: {
-    host: true, // Cho phép truy cập qua IP (vd: 192.168.100.83:5173)
+    host: '127.0.0.1',
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:5050',

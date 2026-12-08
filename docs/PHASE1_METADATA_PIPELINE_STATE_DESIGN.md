@@ -1,6 +1,6 @@
 ## Phase 1 Design — Kimchinam v7 `pipeline_state` + atomic watermark commit
 
-Reference: [`stagingdimfact/deploy/Kimchinam.md`](stagingdimfact/deploy/Kimchinam.md)
+Reference: `Kimchinam.md` (archived design reference)
 
 ### 1) Problem statement (why current metadata is insufficient)
 Kimchinam v7 requires:

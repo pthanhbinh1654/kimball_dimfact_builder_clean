@@ -536,9 +536,15 @@ async function runIdempotencyCheck() {
     </div>
 
     <div class="card mt12">
-      <div class="step-header" style="display:flex;align-items:center;justify-content:space-between">
+      <div class="step-header step-header-between">
         <span>🧪 Test Lab — Replay / State Diff / Idempotency</span>
-        <button class="btn btn-outline btn-sm" @click="loadWatermarks" :disabled="testLabLoading">
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          :disabled="testLabLoading || !conn.connected"
+          :title="!conn.connected ? 'Kết nối database trên Dashboard để xem watermarks' : 'Tải lại pipeline_state'"
+          @click="loadWatermarks"
+        >
           {{ testLabLoading ? '⏳...' : '🔄 Reload Watermarks' }}
         </button>
       </div>
@@ -592,10 +598,10 @@ async function runIdempotencyCheck() {
       </div>
 
       <div class="run-buttons mt12">
-        <button type="button" class="btn btn-outline" :disabled="testLabLoading" @click="captureBaseline">📌 Capture baseline</button>
-        <button type="button" class="btn btn-outline" :disabled="testLabLoading || !baselineRows.length" @click="runStateDiff">🔍 State diff</button>
-        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runReplayRange">▶️ Replay range</button>
-        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runIdempotencyCheck">♻️ Idempotency check</button>
+        <button type="button" class="btn btn-outline" :disabled="testLabLoading || !conn.connected" @click="captureBaseline">📌 Capture baseline</button>
+        <button type="button" class="btn btn-outline" :disabled="testLabLoading || !conn.connected || !baselineRows.length" @click="runStateDiff">🔍 State diff</button>
+        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !conn.connected || !testLabModel.trim()" @click="runReplayRange">▶️ Replay range</button>
+        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !conn.connected || !testLabModel.trim()" @click="runIdempotencyCheck">♻️ Idempotency check</button>
       </div>
 
       <div v-if="testLabError" class="error-text mt8">⚠️ {{ testLabError }}</div>

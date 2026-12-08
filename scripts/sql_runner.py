@@ -253,7 +253,7 @@ def _run_with_dbt(
     dim_schema = output_schema_override or project_schemas["dim_schema"]
     fact_schema = project_schemas["fact_schema"]
     input_schema = staging_schema
-    output_schema = staging_schema
+    output_schema = dim_schema
 
     stems = _project_model_name_stems(root)
     inferred_alias = _infer_adhoc_relation_alias(sql_text, stems=stems)
@@ -321,7 +321,15 @@ def _run_with_dbt(
             )
     start = perf_counter()
     try:
-        proc = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         elapsed = (perf_counter() - start) * 1000
         sys.stdout.write(proc.stdout)
         sys.stderr.write(proc.stderr)
