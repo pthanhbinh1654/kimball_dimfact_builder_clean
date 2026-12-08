@@ -1,3 +1,16 @@
-# Root convenience requirements file (install with dbt-postgres or dbt-mysql)
--r scripts/requirements.txt
-dbt-postgres>=1.8
+# Dimfact V2.0 — Core Runtime Dependencies
+Flask>=3.0.0
+flask-cors>=4.0.0
+SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.9
+PyMySQL>=1.1.0
+sqlglot>=25.0.0
+PyYAML>=6.0.1
+Jinja2>=3.1.2
+
+# dbt Core + PostgreSQL adapter
+dbt-core>=1.8.0
+dbt-postgres>=1.8.0
+
+# Testing
+pytest>=8.0.0

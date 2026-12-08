@@ -1,8 +1,0 @@
-# Drop-in chỉ bổ sung env — KHÔNG lặp lại ExecStart (tránh lỗi "more than one ExecStart").
-# Cài: sudo cp deploy/stagingdimfact.override.conf.example /etc/systemd/system/stagingdimfact.service.d/override.conf
-#      sudo systemctl daemon-reload && sudo systemctl restart stagingdimfact
-
-[Service]
-# Dat theo home cua service user, vi du: /home/ubuntu/.dbt hoac /home/your-user/.dbt
-Environment="DBT_PROFILES_DIR=/home/<service-user>/.dbt"
-Environment="PYTHONUNBUFFERED=1"

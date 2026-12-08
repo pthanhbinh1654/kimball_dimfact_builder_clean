@@ -1,0 +1,37 @@
+services:
+  v2_postgres:
+    image: postgres:15.8-alpine
+    container_name: dimfact_v2_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dimfact_v2
+      POSTGRES_PASSWORD: dimfact_v2_dev
+      POSTGRES_DB: shop_analytics
+    ports:
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - ./docker/v2_seed_postgres.sql:/docker-entrypoint-initdb.d/01_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dimfact_v2 -d shop_analytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  v2_mysql:
+    image: mysql:8.0
+    container_name: dimfact_v2_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: dimfact_v2_root
+      MYSQL_DATABASE: shop_analytics
+      MYSQL_USER: dimfact_v2
+      MYSQL_PASSWORD: dimfact_v2_dev
+    ports:
+      - "127.0.0.1:3309:3306"
+    volumes:
+      - ./docker/v2_seed_mysql.sql:/docker-entrypoint-initdb.d/01_seed.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-udimfact_v2", "-pdimfact_v2_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 15

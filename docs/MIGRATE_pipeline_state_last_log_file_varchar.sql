@@ -1,9 +1,0 @@
--- One-time migration: pipeline_state.last_log_file bigint -> varchar (MySQL binlog tên file)
--- Chạy trên schema metadata (vd: temp_1_meta hoặc dimfact_meta).
---
--- PostgreSQL:
--- ALTER TABLE <metadata_schema>.pipeline_state
---   ALTER COLUMN last_log_file TYPE varchar(512)
---   USING trim(coalesce(last_log_file::text, ''));
---
--- Nếu bảng mới tạo bằng macro mới thì không cần (đã là varchar).

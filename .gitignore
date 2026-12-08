@@ -58,3 +58,4 @@ id_rsa.pub
 *.zip
 crash/
 temp/
+workspace/
