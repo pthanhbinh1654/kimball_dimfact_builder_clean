@@ -228,7 +228,7 @@ def _disambiguate_runner_table_alias(
 
 def _run_with_dbt(
     sql_text: str,
-    cfg: DbConfig,
+    cfg: DbConfig | None,
     input_schema_override: str | None = None,
     output_schema_override: str | None = None,
     table_name_override: str | None = None,
@@ -281,9 +281,17 @@ def _run_with_dbt(
     wrapped_sql = "{{ config(" + cfg_expr + ") }}\n" + (sql_text.strip() + "\n")
     model_path.write_text(wrapped_sql, encoding="utf-8")
 
-    tmp_profile = _build_temp_profile(cfg)
+    tmp_profile = None
     env = os.environ.copy()
-    env["DBT_PROFILES_DIR"] = tmp_profile.name
+    existing_profiles_dir = env.get("DBT_PROFILES_DIR", "").strip()
+    if existing_profiles_dir and (Path(existing_profiles_dir) / "profiles.yml").is_file():
+        # Reuse active profile directory supplied by Web UI / caller (no config/db_config.yml needed)
+        pass
+    else:
+        if cfg is None:
+            cfg = _load_db_config()
+        tmp_profile = _build_temp_profile(cfg)
+        env["DBT_PROFILES_DIR"] = tmp_profile.name
 
     # Keep backward-compat vars while exposing full 4-schema mapping.
     vars_obj = {
@@ -352,10 +360,11 @@ def _run_with_dbt(
             model_path.unlink(missing_ok=True)
         except Exception:
             pass
-        try:
-            tmp_profile.cleanup()
-        except Exception:
-            pass
+        if tmp_profile is not None:
+            try:
+                tmp_profile.cleanup()
+            except Exception:
+                pass
 
 
 def main() -> None:
@@ -404,8 +413,6 @@ def main() -> None:
     else:
         sql_arg = args[0]
 
-    cfg = _load_db_config()
-
     if sql_arg == "-":
         sql_text = _read_sql_from_stdin().strip()
     else:
@@ -416,6 +423,9 @@ def main() -> None:
         sys.exit(1)
 
     if use_dbt:
+        existing_profiles_dir = os.environ.get("DBT_PROFILES_DIR", "").strip()
+        has_env_profile = bool(existing_profiles_dir and (Path(existing_profiles_dir) / "profiles.yml").is_file())
+        cfg = None if has_env_profile else _load_db_config()
         _run_with_dbt(
             sql_text,
             cfg,
@@ -425,6 +435,8 @@ def main() -> None:
             relation_mode=relation_mode,
         )
         return
+
+    cfg = _load_db_config()
 
     # Đơn giản: chạy nguyên khối SQL trực tiếp qua DatabaseService.
     db = DatabaseService(cfg)

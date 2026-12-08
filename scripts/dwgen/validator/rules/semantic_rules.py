@@ -184,12 +184,14 @@ class MeasureNotText(ValidationRule):
 
 
 class IncrementalRequiresColumn(ValidationRule):
-    """Incremental fact bắt buộc phải có incremental_column."""
+    """Incremental fact bắt buộc phải có incremental_column (trừ staging_snapshot_pipeline dùng delete+insert theo grain)."""
 
     def check_dimension(self, dim, tables):
         return []
 
     def check_fact(self, fact, tables):
+        if getattr(fact, "staging_snapshot_pipeline", False):
+            return []
         if getattr(fact, "incremental", False):
             inc_col = getattr(fact, "incremental_column", None) or ""
             if not inc_col:

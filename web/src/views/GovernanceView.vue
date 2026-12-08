@@ -319,7 +319,7 @@ onMounted(async () => {
 
     <div class="card">
       <div class="section-title-row">
-        <h3>🕸️ Canonical Model Graph</h3>
+        <h2>🕸️ Canonical Model Graph</h2>
         <button class="btn btn-outline btn-sm" :disabled="graphLoading" @click="loadGraph">
           {{ graphLoading ? '⏳ Đang tải…' : '🔄 Làm mới graph' }}
         </button>
@@ -433,7 +433,7 @@ onMounted(async () => {
 
     <div class="card mt12">
       <div class="section-title-row">
-        <h3>📐 Semantic Layer Registry</h3>
+        <h2>📐 Semantic Layer Registry</h2>
         <button class="btn btn-outline btn-sm" :disabled="semanticLoading" @click="loadSemanticRegistry">
           {{ semanticLoading ? '⏳ Đang tải…' : '🔄 Làm mới semantic' }}
         </button>
@@ -523,7 +523,7 @@ onMounted(async () => {
 
     <div class="card mt12">
       <div class="section-title-row">
-        <h3>🗂️ Metadata Store & Docs</h3>
+        <h2>🗂️ Metadata Store & Docs</h2>
         <button class="btn btn-outline btn-sm" :disabled="metadataLoading" @click="loadMetadataSnapshot">
           {{ metadataLoading ? '⏳ Đang tải…' : '🔄 Tải metadata' }}
         </button>
@@ -772,20 +772,25 @@ onMounted(async () => {
   border: 1px solid var(--c-border);
   border-radius: 6px;
 }
+.section-title-row h2 {
+  font-size: 1.05em;
+  margin-bottom: 0;
+}
 .metrics-table {
-  min-width: 720px;
+  min-width: 580px;
   width: 100%;
+  table-layout: fixed;
 }
 .metrics-table th {
   white-space: nowrap;
 }
 .metrics-table .col-name {
-  white-space: nowrap;
-  min-width: 150px;
+  width: 22%;
+  word-break: break-word;
   vertical-align: top;
 }
 .metrics-table .col-sql {
-  min-width: 260px;
+  width: 34%;
   vertical-align: top;
 }
 .metrics-table .col-sql .expr-code {
@@ -796,11 +801,13 @@ onMounted(async () => {
 }
 .metrics-table .col-dims,
 .metrics-table .col-tags {
-  min-width: 115px;
+  width: 15%;
+  word-break: break-word;
   vertical-align: top;
 }
 .metrics-table .col-actions {
-  width: 96px;
+  width: 14%;
+  min-width: 82px;
   white-space: nowrap;
   vertical-align: top;
 }

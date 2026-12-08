@@ -18,7 +18,7 @@ import {
   pickAirbyteStagingChangeTimestamp,
   computeHashDiffColumns,
 } from '@/utils/airbyteStagingDimRules'
-import { normalizeDbtModelName, dbtModelNameFromFirstTable } from '@/utils/modelNaming'
+import { normalizeDbtModelName, ensureDbtModelPrefix, dbtModelNameFromFirstTable } from '@/utils/modelNaming'
 
 const router = useRouter()
 const db = useDbStore()
@@ -84,7 +84,20 @@ const yearOptions = computed(() => {
   return Array.from({ length: end - start + 1 }, (_, i) => start + i)
 })
 
-const dimModelName = computed(() => (dim.config.name || '').trim())
+const dimModelName = computed(() => {
+  const raw = (dim.config.name || '').trim()
+  if (!raw) return ''
+  return dimType.value === 'standard'
+    ? ensureDbtModelPrefix('dim_', raw)
+    : normalizeDbtModelName(raw)
+})
+
+function normalizeDimModelNameOnBlur() {
+  const normalized = dimModelName.value
+  if (normalized && normalized !== dim.config.name) {
+    dim.config.name = normalized
+  }
+}
 
 const activeSourceTables = computed(() =>
   dim.config.source_tables.map(t => (t ?? '').trim()).filter(Boolean)
@@ -313,15 +326,7 @@ watch(
   { deep: true, immediate: true },
 )
 
-watch(() => dim.config.name, (name) => {
-  let normalized = normalizeDbtModelName(name)
-  if (dimType.value === 'standard' && normalized && !normalized.startsWith('dim_')) {
-    normalized = `dim_${normalized.replace(/^dim_+/, '')}`
-  }
-  if (normalized && normalized !== name) {
-    dim.config.name = normalized
-  }
-})
+// Model name prefix normalization runs on blur & submit (not mid-keystroke) to prevent `dim_dim_*` double-prefixing.
 
 const changeTsMeta = computed(() =>
   allColumns.value.find(c => c.name === dim.config.change_timestamp_column),
@@ -366,6 +371,7 @@ function availableTablesForDimensionRow(index: number) {
 }
 
 async function generate() {
+  normalizeDimModelNameOnBlur()
   dbtOutput.value = ''
   dbtSuccess.value = null
   await dim.generate(dimType.value)
@@ -548,22 +554,25 @@ function resetStandardLocal() {
 
           <div class="model-grid">
             <div class="form-group span-2">
-              <label>
+              <label for="dim-model-name">
                 Tên model dbt
                 <HelpTooltip
-                  text="Ten file models/dimensions/&lt;ten&gt;.sql = ten model dbt; relation trong DB mac dinh trung ten (tru khi co alias trong SQL). Tien to dim_. Sua tay; doi bang nguon se tu cap nhat ten neu ban chua tach khoi goi y truoc — nut ben canh."
+                  text="Tên file models/dimensions/<tên>.sql = tên model dbt; tên bảng trong DB mặc định trùng tên (trừ khi có alias trong SQL). Tiền tố dim_. Có thể sửa tay; đổi bảng nguồn sẽ tự cập nhật nếu chưa tách khỏi gợi ý."
                 />
               </label>
               <div class="model-name-row">
                 <input
+                  id="dim-model-name"
+                  name="dim_model_name"
                   v-model="dim.config.name"
                   class="model-name-editable"
                   placeholder="dim_..."
                   autocomplete="off"
                   spellcheck="false"
+                  @blur="normalizeDimModelNameOnBlur"
                 />
                 <button type="button" class="btn btn-outline btn-sm" @click="applyDimSuggestedNameFromTable">
-                  Cap nhat theo bang dau
+                  Cập nhật theo bảng đầu
                 </button>
               </div>
             </div>
@@ -1184,14 +1193,14 @@ function resetStandardLocal() {
   color: #b71c1c;
 }
 .scd-val-warn {
-  background: #fff8e1;
-  border: 1px solid #ffe082;
-  color: #e65100;
+  background: var(--c-badge-warning-bg);
+  border: 1px solid var(--c-warning);
+  color: var(--c-badge-warning-text);
 }
 .scd-val-ok {
-  background: #e8f5e9;
-  border: 1px solid #a5d6a7;
-  color: #2e7d32;
+  background: var(--c-info-bg);
+  border: 1px solid var(--c-info-border);
+  color: var(--c-info);
 }
 
 .join-required-banner {

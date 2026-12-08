@@ -14,11 +14,23 @@ export function normalizeDbtModelName(raw: string): string {
 }
 
 /**
+ * Idempotently ensure a single `dim_` or `fact_` prefix (never creates `dim_dim_*` or `fact_fact_*`).
+ */
+export function ensureDbtModelPrefix(prefix: 'dim_' | 'fact_', raw: string): string {
+  const normalized = normalizeDbtModelName(raw)
+  if (!normalized) return ''
+  const repeatedPrefixRe = new RegExp(`^(?:${prefix})+`, 'i')
+  const stripped = normalized.replace(repeatedPrefixRe, '')
+  if (!stripped) return ''
+  return `${prefix}${stripped}`
+}
+
+/**
  * Tên dim_/fact_ từ bảng nguồn đầu: bỏ tiền tố stg_/raw_/… rồi normalize.
  */
 export function dbtModelNameFromFirstTable(prefix: 'dim_' | 'fact_', sourceTable: string): string {
   const t = (sourceTable || '').trim()
   if (!t) return ''
   const base = t.replace(/^(stg_|raw_|src_|staging_)/i, '')
-  return normalizeDbtModelName(`${prefix}${base}`)
+  return ensureDbtModelPrefix(prefix, base)
 }

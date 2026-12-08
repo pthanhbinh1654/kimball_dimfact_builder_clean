@@ -116,13 +116,13 @@ onMounted(async () => {
                 <th>Tên model</th>
                 <th>Đường dẫn</th>
                 <th>Cập nhật</th>
-                <th></th>
+                <th class="cell-actions">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="f in activeTopicData.files" :key="f.path">
                 <td><code>{{ f.name }}</code></td>
-                <td><code>{{ f.path }}</code></td>
+                <td><code>{{ f.path.replace(/\\/g, '/') }}</code></td>
                 <td>{{ formatTime(f.modified_at ?? undefined) || '-' }}</td>
                 <td class="cell-actions">
                   <button

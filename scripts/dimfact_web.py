@@ -5525,6 +5525,15 @@ def api_lineage():
                 or None
             )
             tables = db_service.list_tables(schema_override=stg_src_schema) if stg_src_schema else db_service.list_tables()
+            if not tables and hasattr(db_service, "list_schemas"):
+                for cand_schema in db_service.list_schemas() or []:
+                    s_low = str(cand_schema).lower()
+                    if s_low in ("information_schema", "pg_catalog") or s_low.startswith("pg_"):
+                        continue
+                    cand_tables = db_service.list_tables(schema_override=cand_schema)
+                    if cand_tables:
+                        tables = cand_tables
+                        break
             table_count = len(tables) if tables else 0
     except Exception:
         pass

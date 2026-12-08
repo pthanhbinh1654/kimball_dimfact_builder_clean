@@ -9,7 +9,7 @@ import DbtConflictModal from '@/components/common/DbtConflictModal.vue'
     <SideNav />
 
     <!-- Main content -->
-    <div id="main">
+    <main id="main">
       <div class="inner">
         <router-view v-slot="{ Component }">
           <keep-alive :include="['StagingView', 'DimensionView', 'FactView']">
@@ -17,7 +17,7 @@ import DbtConflictModal from '@/components/common/DbtConflictModal.vue'
           </keep-alive>
         </router-view>
       </div>
-    </div>
+    </main>
     <DbtConflictModal />
   </div>
 </template>

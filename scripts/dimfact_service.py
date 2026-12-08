@@ -107,8 +107,9 @@ class DatabaseService:
         self.cursor = None
         # Backwards-compat alias (used by web API)
         self.conn = None
-        # Lock để serialize MySQL access (MySQL C extension không thread-safe)
-        self._mysql_lock = threading.Lock()
+        # Lock để serialize truy cập DB đa luồng (MySQL C extension và psycopg2 cursor không thread-safe)
+        self._db_lock = threading.RLock()
+        self._mysql_lock = self._db_lock  # backwards-compat alias
     
     def connect(self) -> Tuple[Any, Any]:
         """Connect to database and return (connection, cursor)"""
@@ -213,13 +214,10 @@ class DatabaseService:
                 raise RuntimeError(f"Không thể kết nối lại database: {e}") from e
 
     def _execute(self, sql: str, params=None) -> List[Tuple]:
-        """Thực thi query an toàn với auto-reconnect.
-        MySQL dùng buffered cursor mới mỗi lần + lock để tránh crash khi đa luồng.
-        PostgreSQL/SQL Server: tự phát hiện cursor đóng và reconnect trước khi thực thi.
-        """
+        """Thực thi query an toàn, thread-safe với cursor riêng mỗi lần gọi & auto-reconnect."""
         cfg = self.config
-        if cfg.dbtype == "mysql":
-            with self._mysql_lock:
+        with self._db_lock:
+            if cfg.dbtype == "mysql":
                 cur = self.connection.cursor(buffered=True)
                 try:
                     cur.execute(sql, params)
@@ -227,26 +225,38 @@ class DatabaseService:
                     return [self._decode_row(r) for r in rows]
                 finally:
                     cur.close()
-        else:
-            # Auto-reconnect nếu cursor/connection hỏng
-            self._ensure_connection()
-            try:
-                if params:
-                    self.cursor.execute(sql, params)
-                else:
-                    self.cursor.execute(sql)
-                return self.cursor.fetchall()
-            except Exception as first_err:
-                # Lần đầu thất bại → thử reconnect 1 lần rồi retry
+            else:
+                self._ensure_connection()
                 try:
-                    self.connect()
-                    if params:
-                        self.cursor.execute(sql, params)
-                    else:
-                        self.cursor.execute(sql)
-                    return self.cursor.fetchall()
-                except Exception as retry_err:
-                    raise retry_err from first_err
+                    cur = self.connection.cursor()
+                    try:
+                        if params:
+                            cur.execute(sql, params)
+                        else:
+                            cur.execute(sql)
+                        return cur.fetchall()
+                    finally:
+                        cur.close()
+                except Exception as first_err:
+                    # Rollback aborted PG transaction before retrying once on a fresh connection
+                    try:
+                        if self.connection is not None and hasattr(self.connection, "rollback"):
+                            self.connection.rollback()
+                    except Exception:
+                        pass
+                    try:
+                        self.connect()
+                        cur = self.connection.cursor()
+                        try:
+                            if params:
+                                cur.execute(sql, params)
+                            else:
+                                cur.execute(sql)
+                            return cur.fetchall()
+                        finally:
+                            cur.close()
+                    except Exception as retry_err:
+                        raise retry_err from first_err
     
     def disconnect(self):
         """Close database connection"""

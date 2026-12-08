@@ -141,8 +141,9 @@ function applyNow() {
       </div>
 
       <div class="form-group" style="flex:0 0 120px">
-        <label>&nbsp;</label>
+        <span class="btn-spacer" aria-hidden="true">&nbsp;</span>
         <button
+          type="button"
           class="btn btn-primary"
           :disabled="!props.modelValue.source || !props.modelValue.target || applying"
           @click="applyNow"

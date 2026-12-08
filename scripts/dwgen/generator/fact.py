@@ -741,10 +741,11 @@ class FactGenerator:
             for m in (measure_columns or [])
         ]
         # RULES.md §5: Tuyệt đối KHÔNG dùng event_date cho incremental.
-        # Default: _loaded_at (CDC-safe). Nếu user truyền event_date → override thành _loaded_at.
-        inc_col = incremental_column or ("_loaded_at" if incremental else "")
+        # Chỉ fallback về _loaded_at ở legacy CDC mode (staging_snapshot_pipeline=False);
+        # ở snapshot pipeline, staging dùng cdc_updated_at/updated_at chứ không có _loaded_at.
+        inc_col = incremental_column or ("_loaded_at" if (incremental and not staging_snapshot_pipeline) else "")
         if inc_col == event_date_column and event_date_column:
-            inc_col = "_loaded_at"  # Override: tránh mất Late Arriving Facts
+            inc_col = "" if staging_snapshot_pipeline else "_loaded_at"
 
         ft = FactType.TRANSACTION
         if fact_type == "accumulating_snapshot":

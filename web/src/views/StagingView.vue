@@ -340,29 +340,37 @@ function applyCaseExpr() {
 
 // (Removed) Source Freshness feature
 
-// Generate dbt test YAML preview
+// Generate dbt test YAML preview (maps raw column names to renamed output aliases & omits empty test lists)
 const generatedTestYaml = computed(() => {
   const validRules = dataQualityRules.value.filter(r => r.column && r.test)
   if (!validRules.length) return ''
   const modelName = staging.config.table_name
     ? `stg_${staging.config.table_name.replace(/^stg_/, '')}`
     : 'stg_your_model'
+  const renameLookup = new Map<string, string>()
+  for (const c of columns.value) {
+    const out = (c.rename || '').trim()
+    if (out) renameLookup.set(c.name, out)
+  }
   const colGroups: Record<string, string[]> = {}
   for (const rule of validRules) {
-    if (!colGroups[rule.column]) colGroups[rule.column] = []
-    const grp = colGroups[rule.column]!
+    const targetCol = renameLookup.get(rule.column) || rule.column
+    if (!colGroups[targetCol]) colGroups[targetCol] = []
+    const grp = colGroups[targetCol]!
     if (rule.test === 'not_null')   grp.push('          - not_null')
     if (rule.test === 'unique')     grp.push('          - unique')
-    if (rule.test === 'accepted_values' && rule.values)
-      grp.push(`          - accepted_values:\n              values: [${rule.values}]`)
-    if (rule.test === 'expression' && rule.expression)
-      grp.push(`          - expression_is_true:\n              expression: "${rule.expression}"`)
+    if (rule.test === 'accepted_values' && (rule.values || '').trim())
+      grp.push(`          - accepted_values:\n              values: [${(rule.values || '').trim()}]`)
+    if (rule.test === 'expression' && (rule.expression || '').trim())
+      grp.push(`          - expression_is_true:\n              expression: "${(rule.expression || '').trim()}"`)
     if (rule.test === 'range')
       grp.push(`          - dbt_utils.accepted_range:\n              min_value: ${rule.min ?? 0}\n              max_value: ${rule.max ?? 9999}`)
     if (rule.test === 'relationships' && (rule as any).ref_model && (rule as any).ref_column)
       grp.push(`          - relationships:\n              to: ref('${(rule as any).ref_model}')\n              field: ${(rule as any).ref_column}`)
   }
-  const cols = Object.entries(colGroups).map(([col, tests]) =>
+  const nonEmptyEntries = Object.entries(colGroups).filter(([, tests]) => tests.length > 0)
+  if (!nonEmptyEntries.length) return ''
+  const cols = nonEmptyEntries.map(([col, tests]) =>
     `      - name: ${col}\n        tests:\n${tests.join('\n')}`
   ).join('\n')
   return `models:
@@ -529,35 +537,53 @@ watch(selectedTables, async (tables) => {
     selectedTables.value = deduped
   }
 
-  columns.value = []
-  dataQualityRules.value = []
+  // Snapshot existing user edits per (tableName, colName) so adding/removing another table
+  // never wipes edits (unchecked cols, renames, casts, transforms, DQ rules) on already-loaded tables!
+  const prevColsByTable = new Map<string, Map<string, ColRow>>()
+  for (const c of columns.value) {
+    if (!prevColsByTable.has(c.tableName)) prevColsByTable.set(c.tableName, new Map())
+    prevColsByTable.get(c.tableName)!.set(c.name, { ...c })
+  }
+  const activeTables = deduped.filter((t) => !!t)
+  const activeSet = new Set(activeTables)
+  staging.config.table_name = activeTables[0] || ''
+  if (!activeTables.length) {
+    columns.value = []
+    dataQualityRules.value = []
+    tablePkMap.value = {}
+    tablePkSelected.value = {}
+    tableFkMap.value = {}
+    return
+  }
+
   dbtOutput.value = ''
   dbtSuccess.value = null
   staging.preview = null
   staging.previews = {}
   staging.batchErrors = {}
-  sampleDataByTable.value = {}
-  profileDataByTable.value = {}
-  showPreview.value = false
-  showProfile.value = false
   copyMsgByTable.value = {}
   dbtOutputByTable.value = {}
   dbtSuccessByTable.value = {}
   dbtRunningByTable.value = {}
-  const activeTables = deduped.filter((t) => !!t)
-  staging.config.table_name = activeTables[0] || ''
-  if (!activeTables.length) {
-    tablePkMap.value = {}
-  tablePkSelected.value = {}
-    tableFkMap.value = {}
-    return
-  }
 
   const allCols: ColRow[] = []
   const pkMap: Record<string, string[]> = {}
   const fkMap: Record<string, any[]> = {}
   const loadedTables = await Promise.all(
     activeTables.map(async (table) => {
+      // Reuse already-loaded metadata for unchanged tables to avoid redundant fetches & preserve state
+      if (prevColsByTable.has(table) && tablePkMap.value[table] !== undefined) {
+        return {
+          table,
+          reusedCols: Array.from(prevColsByTable.get(table)!.values()),
+          cols: [] as any[],
+          pkColumns: tablePkMap.value[table] ?? [],
+          fkColumns: tableFkMap.value[table] ?? [],
+          systemColumns: Array.from(prevColsByTable.get(table)!.values())
+            .filter((c) => c.isSystem)
+            .map((c) => c.name),
+        }
+      }
       const [cols, pkRes, fkRes, sysRes] = await Promise.all([
         db.loadSchema(table, 'staging'),
         fetchTablePK(table, 'staging').catch(() => ({ data: { pk_columns: [] } })),
@@ -566,6 +592,7 @@ watch(selectedTables, async (tables) => {
       ])
       return {
         table,
+        reusedCols: null as ColRow[] | null,
         cols,
         pkColumns: pkRes.data.pk_columns ?? [],
         fkColumns: fkRes.data.fk_columns ?? [],
@@ -581,20 +608,33 @@ watch(selectedTables, async (tables) => {
     pkMap[item.table] = item.pkColumns
     fkMap[item.table] = item.fkColumns
 
-    allCols.push(
-      ...item.cols.map((c) => ({
-        ...c,
-        is_primary: pkSet.has(c.name),
-        // Nếu bật "Loại bỏ cột hệ thống tự động" → mặc định bỏ chọn cột hệ thống.
-        // Nếu tắt → mặc định chọn tất cả, user tự quyết định.
-        selected: staging.config.exclude_system_cols ? !sysSet.has(c.name) : true,
-        rename: '',
-        cast: '',
-        transform_expr: '',
-        isSystem: sysSet.has(c.name),
-        tableName: item.table,
-      })),
-    )
+    if (item.reusedCols) {
+      allCols.push(...item.reusedCols)
+    } else {
+      allCols.push(
+        ...item.cols.map((c) => ({
+          ...c,
+          is_primary: pkSet.has(c.name),
+          selected: staging.config.exclude_system_cols ? !sysSet.has(c.name) : true,
+          rename: '',
+          cast: '',
+          transform_expr: '',
+          isSystem: sysSet.has(c.name),
+          tableName: item.table,
+        })),
+      )
+    }
+  }
+  // Keep DQ rules whose column still exists in any active table
+  const allColNames = new Set(allCols.map((c) => c.name))
+  dataQualityRules.value = dataQualityRules.value.filter(
+    (r) => !r.column || allColNames.has(r.column),
+  )
+  for (const k of Object.keys(sampleDataByTable.value)) {
+    if (!activeSet.has(k)) delete sampleDataByTable.value[k]
+  }
+  for (const k of Object.keys(profileDataByTable.value)) {
+    if (!activeSet.has(k)) delete profileDataByTable.value[k]
   }
 
   tablePkMap.value = pkMap
@@ -1483,11 +1523,13 @@ async function runDbtAllTables() {
             <span>Cột</span><span>Loại kiểm tra</span><span>Giá trị / Cấu hình</span><span></span>
           </div>
           <div v-for="(rule, i) in dataQualityRules" :key="i" class="qr-row">
-            <select v-model="rule.column">
+            <select :id="`dq-col-${i}`" :name="`dq_col_${i}`" aria-label="Cột kiểm tra" v-model="rule.column">
               <option value="">-- Chọn cột --</option>
-              <option v-for="col in columns.filter(c => c.selected)" :key="col.name" :value="col.name">{{ col.name }}</option>
+              <option v-for="col in columns.filter(c => c.selected)" :key="`${col.tableName}-${col.name}`" :value="col.name">
+                {{ col.rename ? `${col.rename} (từ ${col.name})` : col.name }}
+              </option>
             </select>
-            <select v-model="rule.test">
+            <select :id="`dq-test-${i}`" :name="`dq_test_${i}`" aria-label="Loại kiểm tra" v-model="rule.test">
               <option v-for="t in qualityTestOptions" :key="t.value" :value="t.value">{{ t.label }}</option>
             </select>
             <div class="qr-config">

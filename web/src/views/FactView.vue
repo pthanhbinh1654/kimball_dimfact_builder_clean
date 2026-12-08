@@ -16,7 +16,7 @@ import { fetchGrainSuggestions } from '@/api'
 import { dbtPersistRun } from '@/utils/dbtPersistRun'
 import { isExcludedFromHashDiff } from '@/utils/airbyteStagingDimRules'
 import { buildLinearJoinChain } from '@/utils/factAutoWizard'
-import { normalizeDbtModelName, dbtModelNameFromFirstTable } from '@/utils/modelNaming'
+import { ensureDbtModelPrefix, dbtModelNameFromFirstTable } from '@/utils/modelNaming'
 import type { JoinSubConditionColumn } from '@/types'
 
 const router = useRouter()
@@ -34,7 +34,14 @@ const copyMsg    = ref('')
 // Schema selector — schema nguồn = đầu vào (staging), schema đích = đầu ra (dim, fact)
 const schemaConfig = ref({ source: conn.currentSourceSchema || '', target: conn.currentSchema || '' })
 
-const factModelName = computed(() => (fact.config.name || '').trim())
+const factModelName = computed(() => ensureDbtModelPrefix('fact_', fact.config.name || ''))
+
+function normalizeFactModelNameOnBlur() {
+  const normalized = factModelName.value
+  if (normalized && normalized !== fact.config.name) {
+    fact.config.name = normalized
+  }
+}
 
 onMounted(() => {
   db.loadTables('fact')
@@ -315,15 +322,7 @@ watch(() => fact.config.source_tables, async (tables) => {
   }
 }, { deep: true })
 
-watch(() => fact.config.name, (name) => {
-  let normalized = normalizeDbtModelName(name)
-  if (normalized && !normalized.startsWith('fact_')) {
-    normalized = `fact_${normalized.replace(/^fact_+/, '')}`
-  }
-  if (normalized && normalized !== name) {
-    fact.config.name = normalized
-  }
-})
+// Model name prefix normalization runs on blur & submit (not mid-keystroke) to prevent `fact_fact_*` double-prefixing.
 
 watch(() => db.tables, (tables) => {
   const valid = new Set((tables || []).map((t) => (t ?? '').trim()))
@@ -502,13 +501,22 @@ function additivityFor(col: string): string {
   return fact.config.measure_additivity[col] || 'additive'
 }
 
-// Factless: không chọn measures / derived metrics
+// Factless: tạm cất measures để bật rồi tắt Factless không làm mất lựa chọn đã chọn
+const savedMeasuresBeforeFactless = ref<string[]>([])
+const savedAdditivityBeforeFactless = ref<Record<string, string>>({})
 watch(() => fact.config.is_factless, (isFactless) => {
   if (isFactless) {
+    if (fact.config.measure_columns.length) {
+      savedMeasuresBeforeFactless.value = [...fact.config.measure_columns]
+      savedAdditivityBeforeFactless.value = { ...(fact.config.measure_additivity ?? {}) }
+    }
     fact.config.measure_columns = []
     fact.config.measure_additivity = {}
     fact.config.snapshot_measures = []
     fact.config.derived_metrics = []
+  } else if (!fact.config.measure_columns.length && savedMeasuresBeforeFactless.value.length) {
+    fact.config.measure_columns = [...savedMeasuresBeforeFactless.value]
+    fact.config.measure_additivity = { ...savedAdditivityBeforeFactless.value }
   }
 })
 
@@ -523,6 +531,7 @@ watch(() => fact.config.incremental, (inc) => {
 })
 
 async function generate() {
+  normalizeFactModelNameOnBlur()
   dbtOutput.value = ''; dbtSuccess.value = null
   await fact.generate()
 }
@@ -720,22 +729,25 @@ async function runDbt() {
         </div>
         <div class="model-grid">
           <div class="form-group span-2">
-            <label>
+            <label for="fact-model-name">
               Tên model dbt
               <HelpTooltip
-                text="Ten file models/facts/&lt;ten&gt;.sql = ten model dbt; relation trong DB mac dinh trung ten (tru khi co alias trong SQL). Tien to fact_. Sua tay; doi bang nguon se tu cap nhat ten neu ban chua tach khoi goi y truoc — nut ben canh."
+                text="Tên file models/facts/<tên>.sql = tên model dbt; tên bảng trong DB mặc định trùng tên (trừ khi có alias trong SQL). Tiền tố fact_. Có thể sửa tay; đổi bảng nguồn sẽ tự cập nhật nếu chưa tách khỏi gợi ý."
               />
             </label>
             <div class="model-name-row">
               <input
+                id="fact-model-name"
+                name="fact_model_name"
                 v-model="fact.config.name"
                 class="full-width model-name-editable"
                 placeholder="fact_..."
                 autocomplete="off"
                 spellcheck="false"
+                @blur="normalizeFactModelNameOnBlur"
               />
               <button type="button" class="btn btn-outline btn-sm" @click="applyFactSuggestedNameFromTable">
-                Cap nhat theo bang dau
+                Cập nhật theo bảng đầu
               </button>
             </div>
           </div>
@@ -802,9 +814,9 @@ async function runDbt() {
           />
         </div>
         <div v-else class="fc-callout">
-          <strong>JOIN đã đủ điều kiện.</strong>
+          <strong>{{ joinsComplete ? 'JOIN đã đủ điều kiện.' : 'JOIN chưa đủ điều kiện — cần thiết lập ít nhất 1 cặp cột nối.' }}</strong>
           <p class="hint-text" style="margin-top:6px">
-            Muốn chỉnh tay (vd. đổi cột join), bấm nút dưới.
+            {{ joinsComplete ? 'Muốn chỉnh tay (vd. đổi cột join), bấm nút dưới.' : 'Mở trình chỉnh JOIN hoặc dùng nút Áp JOIN ở phần Gợi ý nhanh.' }}
           </p>
           <button type="button" class="btn btn-outline btn-sm" @click="openJoinEditor">
             Chỉnh tay JOIN
@@ -1558,9 +1570,9 @@ async function runDbt() {
 }
 /* Grain validation */
 .grain-validation { padding: 6px 12px; border-radius: 6px; font-size: .82em; margin-bottom: 4px; }
-.grain-validation.ok { background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }
-.grain-validation.warn { background: #fff8e1; color: #e65100; border: 1px solid #ffcc02; }
-.grain-validation.error { background: #fce4ec; color: #b71c1c; border: 1px solid #f48fb1; }
+.grain-validation.ok { background: var(--c-info-bg); color: var(--c-info); border: 1px solid var(--c-info-border); }
+.grain-validation.warn { background: var(--c-badge-warning-bg); color: var(--c-badge-warning-text); border: 1px solid var(--c-warning); }
+.grain-validation.error { background: rgba(231, 76, 60, 0.14); color: var(--c-danger); border: 1px solid var(--c-danger); }
 .hint-text { color: var(--c-text-muted, #888); font-size: .8em; margin: 0 0 8px; }
 /* Derived metrics */
 .derived-table { border: 1px solid var(--c-border); border-radius: 6px; overflow: hidden; }
@@ -1571,9 +1583,9 @@ async function runDbt() {
 /* Grain inference (§2.2) */
 .grain-inference { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .grain-infer-label { font-size: .78em; color: var(--c-text-muted); font-style: italic; }
-.grain-infer-chip { background: #f3e5f5; border: 1px solid #ce93d8; color: #6a1b9a; border-radius: 12px; padding: 2px 10px; font-size: .75em; cursor: pointer; font-weight: 500; font-family: monospace; }
-.grain-infer-chip:hover { background: #e1bee7; }
-.grain-infer-chip.composite { background: #e8f5e9; border-color: #a5d6a7; color: #1b5e20; }
+.grain-infer-chip { background: var(--c-badge-info-bg); border: 1px solid var(--c-border-solid); color: var(--c-badge-info-text); border-radius: 12px; padding: 2px 10px; font-size: .75em; cursor: pointer; font-weight: 500; font-family: monospace; }
+.grain-infer-chip:hover { border-color: var(--c-primary); }
+.grain-infer-chip.composite { background: var(--c-info-bg); border-color: var(--c-info-border); color: var(--c-info); }
 .grain-ratio { font-size: .68em; margin-left: 6px; opacity: .8; }
 
 .join-editor-actions {

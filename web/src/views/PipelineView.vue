@@ -556,7 +556,7 @@ async function runIdempotencyCheck() {
             id="testlab-model"
             v-model="testLabModel"
             name="testlab_model"
-            placeholder="vd: stg_hocvien dim_student"
+            placeholder="vd: stg_raw_customers dim_customers"
           />
         </div>
         <div class="form-group">
@@ -689,9 +689,9 @@ async function runIdempotencyCheck() {
 .dag-items { display: flex; flex-direction: column; gap: 4px; min-height: 24px; align-items: center; }
 .dag-empty { font-size: .75em; color: var(--c-text-muted); font-style: italic; }
 .dag-chip { padding: 2px 10px; border-radius: 10px; font-size: .72em; font-weight: 600; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dag-chip.staging { background: #e3f2fd; color: #1565c0; }
-.dag-chip.dim { background: #e8f5e9; color: #2e7d32; }
-.dag-chip.fact { background: #fff3e0; color: #bf360c; }
+.dag-chip.staging { background: var(--c-badge-info-bg); color: var(--c-badge-info-text); }
+.dag-chip.dim { background: var(--c-info-bg); color: var(--c-info); }
+.dag-chip.fact { background: var(--c-chip-bg); color: var(--c-chip-text); }
 .dag-arrow { font-size: 1.6em; color: var(--c-text-muted); align-self: center; padding: 0 4px; }
 .lineage-loading, .lineage-empty { padding: 16px; text-align: center; color: var(--c-text-muted); font-size: .85em; }
 .lineage-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

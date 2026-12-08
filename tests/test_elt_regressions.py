@@ -168,6 +168,57 @@ class TestEltRegressions(unittest.TestCase):
             dimfact_web._schema_config_by_context.clear()
             dimfact_web._schema_config_by_context.update(saved)
 
+    def test_fact_snapshot_pipeline_does_not_force_nonexistent_loaded_at(self):
+        from scripts.dwgen.validator.engine import ValidationEngine
+        from scripts.dwgen.models import FactConfig
+
+        gen = FactGenerator()
+        sql, results = gen.generate_from_raw(
+            fact_name="fact_test_audit",
+            source_tables=["stg_raw_order_items", "stg_raw_orders"],
+            grain_columns=["order_item_id"],
+            measure_columns=["quantity", "line_total"],
+            join_conditions=[
+                {
+                    "left_table": "stg_raw_order_items",
+                    "right_table": "stg_raw_orders",
+                    "join_type": "LEFT",
+                    "conditions": [
+                        {"type": "column", "left_column": "order_id", "right_column": "order_id"}
+                    ],
+                }
+            ],
+            event_date_column="updated_at",
+            incremental=True,
+            incremental_column="updated_at",
+            incremental_strategy="delete+insert",
+            staging_snapshot_pipeline=True,
+            source_schema="stg",
+            dimension_schema="dw",
+            db_type="postgres",
+        )
+        self.assertFalse(
+            ValidationEngine.has_fatal(results),
+            f"Snapshot pipeline fact should not be blocked by FATAL rules: {results}",
+        )
+        self.assertNotIn('"_loaded_at"', sql)
+        self.assertIn("delete+insert", sql)
+
+        # Legacy CDC mode (staging_snapshot_pipeline=False) must still enforce IncrementalRequiresColumn.
+        legacy_cfg = FactConfig(
+            name="fact_legacy_cdc",
+            grain_columns=["id"],
+            source_tables=["raw_orders"],
+            incremental=True,
+            incremental_column="",
+            staging_snapshot_pipeline=False,
+        )
+        legacy_results = ValidationEngine().validate_fact(legacy_cfg, {})
+        self.assertTrue(
+            any(r.rule_name == "IncrementalRequiresColumn" for r in legacy_results),
+            f"Expected IncrementalRequiresColumn FATAL for legacy CDC mode, got: {legacy_results}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
