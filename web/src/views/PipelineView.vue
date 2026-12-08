@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { usePipelineStore } from '@/stores/pipeline'
+import { useConnectionStore } from '@/stores/connection'
 import DbtConsole from '@/components/common/DbtConsole.vue'
 import { dbtCompile, testLabWatermarkDebug, testLabReplayRange, testLabStateDiff, testLabIdempotencyCheck } from '@/api'
 import type { DbtDiagnostic, TextArtifactPreview } from '@/types'
 import axios from 'axios'
 
 const pipeline = usePipelineStore()
+const conn = useConnectionStore()
 const runTests = ref(true)
 const isProductionMode = ref(localStorage.getItem('dimfact_mode') === 'production')
 
@@ -124,17 +126,36 @@ const lineage = ref<{
   summary?: { node_count?: number; edge_count?: number; model_count?: number }
 } | null>(null)
 const lineageLoading = ref(false)
+const lineageError = ref('')
+
+const hasLineageModels = computed(() => {
+  if (!lineage.value) return false
+  return (
+    (lineage.value.staging?.length ?? 0) +
+      (lineage.value.dimensions?.length ?? 0) +
+      (lineage.value.facts?.length ?? 0) >
+    0
+  )
+})
 
 async function loadLineage() {
   lineageLoading.value = true
+  lineageError.value = ''
   try {
     const res = await axios.get('/api/lineage')
     lineage.value = res.data
-  } catch { lineage.value = null }
-  finally { lineageLoading.value = false }
+  } catch (e: any) {
+    lineage.value = null
+    lineageError.value = e.response?.data?.error ?? e.message ?? 'Không tải được lineage. Kiểm tra kết nối backend.'
+  } finally {
+    lineageLoading.value = false
+  }
 }
 
-onMounted(() => { loadLineage() })
+onMounted(() => {
+  conn.checkStatus()
+  loadLineage()
+})
 
 async function rerunFailedModels() {
   const runId = pipeline.log?.run_id || pipeline.runId
@@ -320,21 +341,30 @@ async function runIdempotencyCheck() {
         </div>
       </div>
       <div v-else-if="lineageLoading" class="lineage-loading">⏳ Đang tải lineage…</div>
-      <div v-else class="lineage-empty">Không tải được lineage. Kiểm tra kết nối backend.</div>
+      <div v-else-if="lineageError" class="error-text">⚠️ {{ lineageError }}</div>
+      <div v-else-if="lineage && !hasLineageModels" class="lineage-empty">
+        Chưa có model dbt nào trong dự án. Hãy tạo Staging, Dimension hoặc Fact để hiển thị biểu đồ Lineage.
+      </div>
+      <div v-else-if="lineage" class="lineage-empty">
+        Đã tìm thấy model dbt nhưng chưa có quan hệ phụ thuộc (edges) giữa các tầng.
+      </div>
     </div>
 
     <!-- Nút chạy nhanh -->
-    <div class="card">
-      <div class="step-header" style="display:flex;align-items:center;justify-content:space-between">
+    <div class="card mt12">
+      <div class="step-header step-header-between">
         <span>⚡ Chạy Nhanh</span>
         <div class="status-badges">
           <span :class="['badge', isProductionMode ? 'badge-warning' : 'badge-info']">
             {{ isProductionMode ? 'Production mode' : 'Development mode' }}
           </span>
-          <button class="btn btn-outline btn-sm" @click="setMode(isProductionMode ? 'development' : 'production')">
+          <button type="button" class="btn btn-outline btn-sm" @click="setMode(isProductionMode ? 'development' : 'production')">
             {{ isProductionMode ? 'Mở full controls' : 'Giảm nút run dbt' }}
           </button>
         </div>
+      </div>
+      <div v-if="!conn.connected" class="disconnected-hint">
+        ℹ️ Chưa kết nối database — các nút thực thi dbt đang tạm khóa. Hãy kết nối PostgreSQL trên trang <router-link to="/dashboard">Dashboard</router-link> trước khi chạy pipeline.
       </div>
       <p v-if="isProductionMode" class="lineage-empty">
         Production mode bật: ẩn các nút chạy tổng quát để giảm thao tác rủi ro. Hãy chạy theo model cụ thể hoặc dùng Test Lab.
@@ -344,8 +374,10 @@ async function runIdempotencyCheck() {
         <button
           v-for="p in presets"
           :key="p.cmd"
+          type="button"
           class="btn btn-primary"
-          :disabled="pipeline.running"
+          :disabled="pipeline.running || !conn.connected"
+          :title="!conn.connected ? 'Kết nối database trên Dashboard để chạy dbt' : p.cmd"
           @click="runPreset(p.cmd)"
         >
           {{ p.label }}
@@ -353,12 +385,19 @@ async function runIdempotencyCheck() {
       </div>
 
       <div class="form-group mt12">
-        <label>Lệnh tùy chỉnh (Custom Command)</label>
+        <label for="pipeline-custom-cmd">Lệnh tùy chỉnh (Custom Command)</label>
         <div class="cmd-row">
-          <input v-model="customCmd" placeholder="dbt run --select dim_khach_hang" style="flex: 1" />
+          <input
+            id="pipeline-custom-cmd"
+            v-model="customCmd"
+            name="custom_cmd"
+            placeholder="dbt run --select dim_khach_hang"
+            style="flex: 1"
+          />
           <button
+            type="button"
             class="btn btn-primary"
-            :disabled="pipeline.running || !customCmd.trim()"
+            :disabled="pipeline.running || !conn.connected || !customCmd.trim()"
             @click="runCustom"
           >
             Thực thi
@@ -368,24 +407,33 @@ async function runIdempotencyCheck() {
       </template>
 
       <div class="form-group mt12">
-        <label>Chạy theo model cụ thể</label>
+        <label for="pipeline-model-scope">Chạy theo model cụ thể</label>
         <div class="model-actions">
-          <input v-model="modelScope" placeholder="dim_khach_hang hoặc fact_diem_danh" style="flex: 1" />
+          <input
+            id="pipeline-model-scope"
+            v-model="modelScope"
+            name="model_scope"
+            placeholder="dim_khach_hang hoặc fact_diem_danh"
+            style="flex: 1"
+          />
           <button
+            type="button"
             class="btn btn-primary"
-            :disabled="pipeline.running || !modelScope.trim()"
+            :disabled="pipeline.running || !conn.connected || !modelScope.trim()"
             @click="runSelectedModel"
           >
             ▶️ Run model
           </button>
           <button
+            type="button"
             class="btn btn-outline"
-            :disabled="pipeline.running || !modelScope.trim()"
+            :disabled="pipeline.running || !conn.connected || !modelScope.trim()"
             @click="testSelectedModel"
           >
             🧪 Test model
           </button>
           <button
+            type="button"
             class="btn btn-outline"
             :disabled="compileLoading || pipeline.running || !modelScope.trim()"
             @click="compileSelectedModel"
@@ -395,8 +443,8 @@ async function runIdempotencyCheck() {
         </div>
       </div>
 
-      <label class="checkbox-label mt8">
-        <input type="checkbox" v-model="runTests" />
+      <label for="pipeline-run-tests" class="checkbox-label mt8">
+        <input id="pipeline-run-tests" v-model="runTests" name="run_tests" type="checkbox" />
         Chạy kiểm tra (dbt test) sau khi build xong
       </label>
     </div>
@@ -495,28 +543,59 @@ async function runIdempotencyCheck() {
         </button>
       </div>
 
-      <div class="model-actions">
-        <input v-model="testLabModel" placeholder="select models (vd: stg_hocvien dim_student)" style="flex: 1" />
-        <input v-model="testLabPipelineName" placeholder="pipeline_name (optional)" />
-        <select v-model="testLabContext">
-          <option value="staging">staging</option>
-          <option value="dimension">dimension</option>
-          <option value="fact">fact</option>
-        </select>
+      <div class="testlab-main-grid">
+        <div class="form-group">
+          <label for="testlab-model">Models (select)</label>
+          <input
+            id="testlab-model"
+            v-model="testLabModel"
+            name="testlab_model"
+            placeholder="vd: stg_hocvien dim_student"
+          />
+        </div>
+        <div class="form-group">
+          <label for="testlab-pipeline">Pipeline name (tùy chọn)</label>
+          <input
+            id="testlab-pipeline"
+            v-model="testLabPipelineName"
+            name="testlab_pipeline"
+            placeholder="pipeline_name"
+          />
+        </div>
+        <div class="form-group">
+          <label for="testlab-context">Context</label>
+          <select id="testlab-context" v-model="testLabContext" name="testlab_context">
+            <option value="staging">staging</option>
+            <option value="dimension">dimension</option>
+            <option value="fact">fact</option>
+          </select>
+        </div>
       </div>
 
-      <div class="model-actions mt8">
-        <input v-model="replayFromFile" placeholder="from_log_file" />
-        <input v-model="replayFromPos" placeholder="from_log_pos" />
-        <input v-model="replayToFile" placeholder="to_log_file" />
-        <input v-model="replayToPos" placeholder="to_log_pos" />
+      <div class="testlab-range-grid mt8">
+        <div class="form-group">
+          <label for="replay-from-file">From log file</label>
+          <input id="replay-from-file" v-model="replayFromFile" name="from_log_file" placeholder="vd: 1" />
+        </div>
+        <div class="form-group">
+          <label for="replay-from-pos">From log pos</label>
+          <input id="replay-from-pos" v-model="replayFromPos" name="from_log_pos" placeholder="vd: 100" />
+        </div>
+        <div class="form-group">
+          <label for="replay-to-file">To log file</label>
+          <input id="replay-to-file" v-model="replayToFile" name="to_log_file" placeholder="vd: 1" />
+        </div>
+        <div class="form-group">
+          <label for="replay-to-pos">To log pos</label>
+          <input id="replay-to-pos" v-model="replayToPos" name="to_log_pos" placeholder="vd: 500" />
+        </div>
       </div>
 
       <div class="run-buttons mt12">
-        <button class="btn btn-outline" :disabled="testLabLoading" @click="captureBaseline">📌 Capture baseline</button>
-        <button class="btn btn-outline" :disabled="testLabLoading || !baselineRows.length" @click="runStateDiff">🔍 State diff</button>
-        <button class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runReplayRange">▶️ Replay range</button>
-        <button class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runIdempotencyCheck">♻️ Idempotency check</button>
+        <button type="button" class="btn btn-outline" :disabled="testLabLoading" @click="captureBaseline">📌 Capture baseline</button>
+        <button type="button" class="btn btn-outline" :disabled="testLabLoading || !baselineRows.length" @click="runStateDiff">🔍 State diff</button>
+        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runReplayRange">▶️ Replay range</button>
+        <button type="button" class="btn btn-primary" :disabled="testLabLoading || !testLabModel.trim()" @click="runIdempotencyCheck">♻️ Idempotency check</button>
       </div>
 
       <div v-if="testLabError" class="error-text mt8">⚠️ {{ testLabError }}</div>
@@ -557,30 +636,45 @@ async function runIdempotencyCheck() {
 </template>
 
 <style scoped>
-.pipeline-view { padding: 24px; max-width: 1100px; }
+.pipeline-view { padding: 24px 0; max-width: 1120px; width: 100%; min-width: 0; }
 .page-hdr { border-bottom: 4px solid var(--c-primary); padding-bottom: .8em; margin-bottom: 1.5em; }
 .page-hdr h1 { font-size: 1.5em; margin-bottom: .1em; color: var(--c-text-bold); }
 .page-hdr p  { color: var(--c-text-muted); font-size: .85em; margin: 0; }
-.step-header { font-size: .7em; font-weight: 700; text-transform: uppercase; letter-spacing: .15em; color: var(--c-text-muted); margin-bottom: .9em; display: flex; align-items: center; gap: 8px; }
+.step-header { font-size: .72em; font-weight: 700; text-transform: uppercase; letter-spacing: .14em; color: var(--c-text-muted); margin-bottom: .9em; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.step-header-between { justify-content: space-between; }
+.disconnected-hint {
+  background: var(--c-bg-alt);
+  border-left: 3px solid var(--c-primary);
+  border-radius: 0 4px 4px 0;
+  padding: 8px 12px;
+  font-size: .82em;
+  color: var(--c-text);
+  margin-bottom: 12px;
+}
 .mt8  { margin-top: 8px; }
 .mt12 { margin-top: 12px; }
 .run-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
-.form-group { display: flex; flex-direction: column; }
-.form-group label { font-size: .78em; font-weight: 600; color: var(--c-text-bold); margin-bottom: .3em; text-transform: uppercase; letter-spacing: .05em; }
-.cmd-row { display: flex; gap: 8px; }
-.cmd-row input { padding: 7px 10px; border: 1px solid var(--c-border); border-radius: 6px; background: var(--c-bg); color: var(--c-text-bold); font-size: .85em; }
-.model-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.model-actions input { min-width: 280px; padding: 7px 10px; border: 1px solid var(--c-border); border-radius: 6px; background: var(--c-bg); color: var(--c-text-bold); font-size: .85em; }
-.checkbox-label { display: flex; align-items: center; gap: 6px; font-size: .85em; cursor: pointer; }
-.output-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .75em; }
-.status-badges { display: flex; gap: 8px; }
-.badge { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: .78em; font-weight: 600; }
-.badge-warning { background: rgba(255,193,7,.15); color: #d4a000; }
-.badge-success { background: rgba(73,191,157,.15); color: var(--c-success); }
-.badge-error   { background: rgba(245,106,106,.15); color: var(--c-danger); }
-.badge-info    { background: rgba(54,162,235,.15); color: #1565c0; }
-.run-summary { display: flex; gap: 12px; margin-top: 12px; }
-.error-text { color: var(--c-danger); margin-top: 12px; font-size: .85em; }
+.form-group { display: flex; flex-direction: column; margin-bottom: 0; min-width: 0; }
+.form-group label { font-size: .76em; font-weight: 600; color: var(--c-text-bold); margin-bottom: .3em; text-transform: uppercase; letter-spacing: .05em; }
+.form-group input, .form-group select { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--c-border-solid); border-radius: 6px; background: var(--c-bg-input); color: var(--c-text-bold); font-size: .85em; }
+.cmd-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.cmd-row input { min-width: 220px; }
+.model-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.model-actions input { min-width: 220px; }
+.testlab-main-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) minmax(130px, 0.9fr); gap: 10px; }
+.testlab-range-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 960px) {
+  .testlab-main-grid { grid-template-columns: 1fr; }
+  .testlab-range-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .testlab-range-grid { grid-template-columns: 1fr; }
+}
+.checkbox-label { display: flex; align-items: center; gap: 6px; font-size: .85em; cursor: pointer; color: var(--c-text-bold); }
+.output-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .75em; flex-wrap: wrap; gap: 8px; }
+.status-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.run-summary { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.error-text { color: var(--c-danger); margin-top: 10px; font-size: .85em; font-weight: 500; }
 /* Lineage DAG */
 .lineage-dag { display: flex; align-items: flex-start; gap: 6px; overflow-x: auto; padding: 12px 4px; }
 .dag-col { display: flex; flex-direction: column; align-items: center; min-width: 120px; }
@@ -618,9 +712,9 @@ async function runIdempotencyCheck() {
 .compiled-item pre { margin: 0; padding: 10px; background: #0d1117; color: #9be9a8; font-size: .76em; white-space: pre-wrap; max-height: 220px; overflow-y: auto; border-top: 1px solid var(--c-border); }
 select {
   padding: 7px 10px;
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-solid);
   border-radius: 6px;
-  background: var(--c-bg);
+  background: var(--c-bg-input);
   color: var(--c-text-bold);
   font-size: .85em;
 }

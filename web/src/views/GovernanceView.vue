@@ -344,16 +344,16 @@ onMounted(async () => {
       </div>
 
       <div class="impact-panel mt12">
-        <div class="small-label">Impact Explorer</div>
+        <label for="gov-model-select" class="small-label block-label">Impact Explorer</label>
         <div class="impact-controls">
-          <select v-model="selectedModel" class="model-select">
+          <select id="gov-model-select" v-model="selectedModel" name="selected_model" class="model-select">
             <option value="">-- Chọn model --</option>
             <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
           </select>
-          <button class="btn btn-outline btn-sm" :disabled="impactLoading || !selectedModel" @click="loadImpact">
+          <button type="button" class="btn btn-outline btn-sm" :disabled="impactLoading || !selectedModel" @click="loadImpact">
             {{ impactLoading ? '⏳' : '📍 Impact' }}
           </button>
-          <button class="btn btn-outline btn-sm" :disabled="lineageLoading || !selectedModel" @click="loadLineage">
+          <button type="button" class="btn btn-outline btn-sm" :disabled="lineageLoading || !selectedModel" @click="loadLineage">
             {{ lineageLoading ? '⏳' : '🧬 Column lineage' }}
           </button>
         </div>
@@ -379,14 +379,21 @@ onMounted(async () => {
 
       <div class="lineage-panel mt12">
         <div class="lineage-toolbar">
-          <div class="small-label">Column-level lineage</div>
-          <label class="checkbox-label">
-            <input type="checkbox" v-model="lineageDeep" />
+          <div class="small-label" style="margin-bottom: 0">Column-level lineage</div>
+          <label for="gov-lineage-deep" class="checkbox-label">
+            <input id="gov-lineage-deep" v-model="lineageDeep" name="lineage_deep" type="checkbox" />
             Deep mode
           </label>
-          <label class="inline-label">
+          <label for="gov-lineage-depth" class="inline-label">
             Max depth
-            <input type="number" v-model.number="lineageMaxDepth" min="1" max="12" />
+            <input
+              id="gov-lineage-depth"
+              v-model.number="lineageMaxDepth"
+              name="lineage_max_depth"
+              type="number"
+              min="1"
+              max="12"
+            />
           </label>
         </div>
 
@@ -441,71 +448,75 @@ onMounted(async () => {
         <span class="badge badge-info">Metrics: {{ metricsLocal.length }}</span>
       </div>
 
-      <div class="metric-form mt12">
+      <form class="metric-form mt12" @submit.prevent="applyMetricDraft">
         <div class="form-grid">
           <div class="form-group">
-            <label>Metric name</label>
-            <input v-model="metricForm.name" placeholder="gross_revenue" />
+            <label for="metric-name">Metric name</label>
+            <input id="metric-name" v-model="metricForm.name" name="metric_name" placeholder="gross_revenue" />
           </div>
           <div class="form-group">
-            <label>Owner</label>
-            <input v-model="metricForm.owner" placeholder="data-platform" />
+            <label for="metric-owner">Owner</label>
+            <input id="metric-owner" v-model="metricForm.owner" name="metric_owner" placeholder="data-platform" />
           </div>
           <div class="form-group full-row">
-            <label>SQL expression</label>
-            <input v-model="metricForm.sql" placeholder="sum(amount)" />
+            <label for="metric-sql">SQL expression</label>
+            <input id="metric-sql" v-model="metricForm.sql" name="metric_sql" placeholder="sum(amount)" />
           </div>
           <div class="form-group full-row">
-            <label>Description</label>
-            <input v-model="metricForm.description" placeholder="Doanh thu gộp theo transaction" />
+            <label for="metric-desc">Description</label>
+            <input id="metric-desc" v-model="metricForm.description" name="metric_description" placeholder="Doanh thu gộp theo transaction" />
           </div>
           <div class="form-group">
-            <label>Dimensions (comma-separated)</label>
-            <input v-model="metricDimensionsInput" placeholder="date, branch, product" />
+            <label for="metric-dims">Dimensions (comma-separated)</label>
+            <input id="metric-dims" v-model="metricDimensionsInput" name="metric_dimensions" placeholder="date, branch, product" />
           </div>
           <div class="form-group">
-            <label>Tags (comma-separated)</label>
-            <input v-model="metricTagsInput" placeholder="finance, executive" />
+            <label for="metric-tags">Tags (comma-separated)</label>
+            <input id="metric-tags" v-model="metricTagsInput" name="metric_tags" placeholder="finance, executive" />
           </div>
         </div>
 
         <div class="actions-row mt8">
-          <button class="btn btn-outline btn-sm" @click="applyMetricDraft">
+          <button type="submit" class="btn btn-outline btn-sm">
             {{ editingMetricIndex === null ? '➕ Thêm metric cục bộ' : '💾 Cập nhật metric' }}
           </button>
-          <button class="btn btn-outline btn-sm" @click="hydrateMetricForm(); editingMetricIndex = null">
+          <button type="button" class="btn btn-outline btn-sm" @click="hydrateMetricForm(); editingMetricIndex = null">
             ↺ Reset form
           </button>
-          <button class="btn btn-primary btn-sm" :disabled="semanticLoading" @click="persistMetrics">
+          <button type="button" class="btn btn-primary btn-sm" :disabled="semanticLoading" @click="persistMetrics">
             {{ semanticLoading ? '⏳ Đang lưu…' : '📤 Lưu semantic registry' }}
           </button>
         </div>
-      </div>
+      </form>
 
       <div class="metric-list mt12">
-        <table class="data-table" v-if="metricsLocal.length">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>SQL</th>
-              <th>Dimensions</th>
-              <th>Tags</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(m, idx) in metricsLocal" :key="`metric-${idx}-${m.name}`">
-              <td><strong>{{ m.name }}</strong></td>
-              <td><code class="expr-code">{{ m.sql }}</code></td>
-              <td>{{ (m.dimensions ?? []).join(', ') || '—' }}</td>
-              <td>{{ (m.tags ?? []).join(', ') || '—' }}</td>
-              <td class="action-cell">
-                <button class="btn-icon" @click="editMetric(idx)">✏️</button>
-                <button class="btn-icon" @click="removeMetric(idx)">🗑️</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="metricsLocal.length" class="table-scroll-wrap">
+          <table class="data-table metrics-table">
+            <thead>
+              <tr>
+                <th class="col-name">Name</th>
+                <th class="col-sql">SQL</th>
+                <th class="col-dims">Dimensions</th>
+                <th class="col-tags">Tags</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(m, idx) in metricsLocal" :key="`metric-${idx}-${m.name}`">
+                <td class="col-name"><strong>{{ m.name }}</strong></td>
+                <td class="col-sql"><code class="expr-code">{{ m.sql }}</code></td>
+                <td class="col-dims">{{ (m.dimensions ?? []).join(', ') || '—' }}</td>
+                <td class="col-tags">{{ (m.tags ?? []).join(', ') || '—' }}</td>
+                <td class="col-actions">
+                  <div class="action-btns">
+                    <button type="button" class="btn-icon" :aria-label="`Sửa metric ${m.name}`" title="Sửa" @click="editMetric(idx)">✏️</button>
+                    <button type="button" class="btn-icon" :aria-label="`Xoá metric ${m.name}`" title="Xoá" @click="removeMetric(idx)">🗑️</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p v-else class="muted">Chưa có metric nào.</p>
       </div>
     </div>
@@ -562,8 +573,13 @@ onMounted(async () => {
 
 <style scoped>
 .governance-view {
-  padding: 24px;
+  padding: 24px 0;
   max-width: 1200px;
+  width: 100%;
+  min-width: 0;
+}
+.block-label {
+  display: block;
 }
 .page-hdr {
   border-bottom: 4px solid var(--c-primary);
@@ -585,11 +601,13 @@ onMounted(async () => {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .chip-row {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  margin-top: 8px;
 }
 .mt8 { margin-top: 8px; }
 .mt12 { margin-top: 12px; }
@@ -604,15 +622,18 @@ onMounted(async () => {
 .error-text {
   color: var(--c-danger);
   font-size: .84em;
-  margin-top: 8px;
+  margin: 8px 0 10px;
+  font-weight: 500;
 }
 .ok-text {
   color: var(--c-success);
   font-size: .84em;
-  margin-top: 8px;
+  margin: 8px 0 12px;
+  font-weight: 500;
 }
 .model-select {
-  min-width: 260px;
+  min-width: 220px;
+  max-width: 100%;
 }
 .impact-panel,
 .lineage-panel {
@@ -653,9 +674,9 @@ onMounted(async () => {
   font-size: .8em;
 }
 .run-chip {
-  background: #fff3e0;
-  color: #bf360c;
-  border: 1px solid #ffcc80;
+  background: var(--c-chip-bg);
+  color: var(--c-chip-text);
+  border: 1px solid var(--c-chip-border);
   border-radius: 10px;
   padding: 1px 7px;
   font-size: .72em;
@@ -738,19 +759,65 @@ onMounted(async () => {
   align-items: center;
 }
 .metric-list {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.table-scroll-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   max-height: 360px;
   overflow-y: auto;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
 }
-.action-cell {
-  display: flex;
+.metrics-table {
+  min-width: 720px;
+  width: 100%;
+}
+.metrics-table th {
+  white-space: nowrap;
+}
+.metrics-table .col-name {
+  white-space: nowrap;
+  min-width: 150px;
+  vertical-align: top;
+}
+.metrics-table .col-sql {
+  min-width: 260px;
+  vertical-align: top;
+}
+.metrics-table .col-sql .expr-code {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  white-space: pre-wrap;
+}
+.metrics-table .col-dims,
+.metrics-table .col-tags {
+  min-width: 115px;
+  vertical-align: top;
+}
+.metrics-table .col-actions {
+  width: 96px;
+  white-space: nowrap;
+  vertical-align: top;
+}
+.action-btns {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
 }
 .btn-icon {
   background: var(--c-bg-alt);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-solid);
   border-radius: 6px;
   padding: 4px 8px;
   cursor: pointer;
+}
+.btn-icon:hover {
+  border-color: var(--c-primary);
 }
 .artifact-list {
   border: 1px solid var(--c-border);
@@ -777,9 +844,5 @@ onMounted(async () => {
   font-size: .84em;
   color: var(--c-text-muted);
   font-weight: 700;
-}
-.badge-info {
-  background: rgba(33, 150, 243, .15);
-  color: #1565c0;
 }
 </style>

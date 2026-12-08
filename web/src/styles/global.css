@@ -72,9 +72,9 @@ button {
 
 input, select, textarea {
   font: inherit;
-  color: var(--c-text);
+  color: var(--c-text-bold);
   background: var(--c-bg-input);
-  border: 1px solid var(--c-border);
+  border: 1px solid var(--c-border-solid);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
   outline: none;
@@ -102,6 +102,9 @@ input:focus, select:focus, textarea:focus {
   border-radius: var(--radius);
   box-shadow: var(--shadow-card);
   padding: 1.5em;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* ===== Feature Articles (Editorial .features style) ===== */
@@ -168,34 +171,38 @@ input:focus, select:focus, textarea:focus {
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 8px 16px;
   border: none;
   border-radius: var(--radius-sm);
-  font-weight: 500;
+  font-weight: 600;
   font-size: 13px;
-  transition: background 0.15s, opacity 0.15s;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .btn-primary {
   background: var(--c-primary);
   color: #fff;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.03em;
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--c-primary-hover);
-}
-.btn-primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .btn-outline {
   background: transparent;
-  border: 1px solid var(--c-border);
-  color: var(--c-text);
+  border: 1px solid var(--c-border-solid);
+  color: var(--c-text-bold);
 }
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   border-color: var(--c-primary);
   color: var(--c-primary);
 }
@@ -226,23 +233,30 @@ input:focus, select:focus, textarea:focus {
 
 /* ===== Status badges ===== */
 .badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 10px;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.badge-info {
+  background: var(--c-badge-info-bg);
+  color: var(--c-badge-info-text);
 }
 .badge-success {
-  background: rgba(46, 204, 113, 0.15);
+  background: rgba(46, 204, 113, 0.16);
   color: var(--c-success);
 }
 .badge-error {
-  background: rgba(231, 76, 60, 0.15);
+  background: rgba(231, 76, 60, 0.16);
   color: var(--c-danger);
 }
 .badge-warning {
-  background: rgba(243, 156, 18, 0.15);
-  color: var(--c-warning);
+  background: var(--c-badge-warning-bg);
+  color: var(--c-badge-warning-text);
 }
 
 /* ===== Form layout ===== */

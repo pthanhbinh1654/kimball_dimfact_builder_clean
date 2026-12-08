@@ -64,21 +64,37 @@ export const useConnectionStore = defineStore('connection', () => {
   // Per-context config (staging, dimension, fact)
   const configByContext = computed<Partial<ConfigByContext>>(() => configInfo.value?.configs ?? {})
 
-  async function checkStatus() {
-    try {
-      const { data } = await connectionStatus()
-      connected.value = data.connected
-      configInfo.value = data.config ? { ...data.config, configs: (data.configs ?? {}) as Partial<ConfigByContext> } : null
-      if (data.connected) {
-        await loadSchemas()
-        workspaceReady.value = true
-      } else {
-        workspaceReady.value = false
-      }
-    } catch {
-      connected.value = false
-      workspaceReady.value = false
+  let statusInFlight: Promise<void> | null = null
+  let lastStatusCheckedAt = 0
+
+  async function checkStatus(force = false) {
+    const now = Date.now()
+    if (!force && statusInFlight) {
+      return statusInFlight
     }
+    if (!force && lastStatusCheckedAt > 0 && now - lastStatusCheckedAt < 1500) {
+      return
+    }
+    statusInFlight = (async () => {
+      try {
+        const { data } = await connectionStatus()
+        connected.value = data.connected
+        configInfo.value = data.config ? { ...data.config, configs: (data.configs ?? {}) as Partial<ConfigByContext> } : null
+        if (data.connected) {
+          await loadSchemas()
+          workspaceReady.value = true
+        } else {
+          workspaceReady.value = false
+        }
+        lastStatusCheckedAt = Date.now()
+      } catch {
+        connected.value = false
+        workspaceReady.value = false
+      } finally {
+        statusInFlight = null
+      }
+    })()
+    return statusInFlight
   }
 
   async function loadConfigFiles() {
@@ -183,6 +199,7 @@ export const useConnectionStore = defineStore('connection', () => {
       configInfo.value = null
       schemas.value = []
       workspaceReady.value = false
+      lastStatusCheckedAt = 0
     }
   }
 

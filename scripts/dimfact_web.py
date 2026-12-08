@@ -261,16 +261,20 @@ def index():
 
 @app.route("/<path:path>")
 def serve_static(path):
-    """Serve static files from Vue dist (or legacy web/)"""
-    if not path.startswith("api/"):
-        if VUE_DIST.exists() and (VUE_DIST / path).exists():
-            return send_from_directory(VUE_DIST, path)
-        if (WEB_DIR / path).exists():
-            return send_from_directory(WEB_DIR, path)
-        # SPA fallback: return index.html for non-file routes
-        if VUE_DIST.exists() and (VUE_DIST / "index.html").exists():
+    """Serve static files from Vue dist, returning JSON 404 for unknown /api/* routes."""
+    if path.startswith("api/") or path == "api":
+        return jsonify({"error": f"API endpoint not found: /{path}"}), 404
+    if VUE_DIST.exists():
+        candidate = (VUE_DIST / path).resolve()
+        try:
+            candidate.relative_to(VUE_DIST.resolve())
+            if candidate.is_file():
+                return send_from_directory(VUE_DIST, path)
+        except ValueError:
+            pass
+        if (VUE_DIST / "index.html").exists():
             return send_from_directory(VUE_DIST, "index.html")
-    return send_from_directory(WEB_DIR, path)
+    return jsonify({"error": "Frontend bundle not built. Run: cd web && npm run build"}), 503
 
 
 @app.route("/api/config/default", methods=["GET"])

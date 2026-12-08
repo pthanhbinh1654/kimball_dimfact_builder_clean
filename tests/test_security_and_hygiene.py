@@ -72,6 +72,35 @@ class TestSecurityAndHygiene(unittest.TestCase):
         resp_rerun = client.post("/api/pipeline/rerun-failed/nonexistent-id")
         self.assertEqual(resp_rerun.status_code, 404)
 
+        # Unknown /api/* must return JSON 404 (never HTML or 500)
+        resp_unknown_api = client.get("/api/non-existent-endpoint")
+        self.assertEqual(resp_unknown_api.status_code, 404)
+        self.assertIsInstance(resp_unknown_api.get_json(), dict)
+        self.assertIn("error", resp_unknown_api.get_json())
+
+        # Static route must not expose raw web/package.json outside web/dist
+        resp_pkg = client.get("/package.json")
+        self.assertNotIn(b'"devDependencies"', resp_pkg.data)
+
+        # Path traversal on model delete must be rejected safely
+        resp_del = client.post(
+            "/api/models/files/delete",
+            json={"path": "../../scripts/dimfact_web.py"},
+        )
+        self.assertIn(resp_del.status_code, (400, 403, 404))
+        self.assertTrue((SCRIPTS_DIR / "dimfact_web.py").exists())
+
+        # Governance & Pipeline read endpoints work without DB connection
+        for endpoint in (
+            "/api/lineage",
+            "/api/model-graph",
+            "/api/semantic/registry",
+            "/api/metadata",
+        ):
+            r = client.get(endpoint)
+            self.assertEqual(r.status_code, 200, f"{endpoint} returned {r.status_code}")
+            self.assertIsInstance(r.get_json(), dict)
+
 
 if __name__ == "__main__":
     unittest.main()

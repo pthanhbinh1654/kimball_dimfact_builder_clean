@@ -27,30 +27,38 @@ import DbtConflictModal from '@/components/common/DbtConflictModal.vue'
   display: flex;
   flex-direction: row;
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
 }
 #main {
   flex: 1;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   overflow-y: auto;
   background: var(--c-bg);
   padding-left: var(--sidebar-width);
-  transition: padding-left 0.45s ease;
+  transition: padding-left 0.35s ease;
 }
 #sidebar.inactive + #main {
-  padding-left: 1.6em;
+  padding-left: 0;
 }
 #main > .inner {
   width: 100%;
-  max-width: none;
+  max-width: 100%;
+  min-width: 0;
   margin: 0;
-  padding: 0 clamp(1rem, 2vw, 2.5rem) 2.5rem;
+  padding: 0 clamp(2rem, 3vw, 2.75rem) 2.5rem;
 }
 @media (max-width: 980px) {
-  #main > .inner { padding: 0 1.25rem 2rem; }
+  #main > .inner { padding: 0 1.75rem 2rem; }
 }
 @media (max-width: 768px) {
   #wrapper { flex-direction: column; }
-  #main { padding-left: 0; }
+  #main,
+  #sidebar.inactive + #main {
+    padding-left: 0;
+  }
   #main > .inner { padding: 0 1rem 1.5rem; }
 }
 </style>
