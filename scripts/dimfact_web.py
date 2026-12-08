@@ -20,6 +20,11 @@ import yaml
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+# Ensure current interpreter's bin/Scripts dir is on PATH so child `dbt` calls resolve inside .venv
+_PY_BIN_DIR = str(Path(sys.executable).resolve().parent)
+if _PY_BIN_DIR and _PY_BIN_DIR not in os.environ.get("PATH", "").split(os.pathsep):
+    os.environ["PATH"] = _PY_BIN_DIR + os.pathsep + os.environ.get("PATH", "")
+
 from dimfact_service import (
     DatabaseService,
     DbConfig,
@@ -109,29 +114,32 @@ def _build_dbt_vars(
     schemas = _load_project_schema_vars()
     ctx = (context or "staging").strip().lower()
     cfg = cfg or {}
+    stg_saved = _schema_config_by_context.get("staging") or {}
+    dim_saved = _schema_config_by_context.get("dimension") or {}
+    fact_saved = _schema_config_by_context.get("fact") or {}
 
     # raw_schema chỉ đại diện schema RAW vật lý.
-    # Với dim/fact, không lấy từ source_schema (đó là schema staging/dim logic do user chọn).
-    raw_schema = schemas["raw_schema"].strip()
+    # Với dim/fact, ưu tiên schema staging/dim đã cấu hình theo context thay vì schema cứng cũ trong dbt_project.yml.
+    raw_schema = (stg_saved.get("source_schema") or schemas["raw_schema"]).strip()
     if ctx == "staging":
         # Staging cho phép override schema nguồn RAW từ request/UI.
-        raw_schema = (req_source_schema or cfg.get("source_schema") or schemas["raw_schema"]).strip()
-        staging_schema = (req_schema or cfg.get("schema") or schemas["staging_schema"]).strip()
-        dim_schema = schemas["dim_schema"]
-        fact_schema = schemas["fact_schema"]
+        raw_schema = (req_source_schema or cfg.get("source_schema") or raw_schema).strip()
+        staging_schema = (req_schema or cfg.get("schema") or stg_saved.get("schema") or schemas["staging_schema"]).strip()
+        dim_schema = (dim_saved.get("schema") or schemas["dim_schema"]).strip()
+        fact_schema = (fact_saved.get("schema") or schemas["fact_schema"]).strip()
         input_schema = staging_schema
         output_schema = dim_schema
     elif ctx == "dimension":
         # Dimension đọc từ staging schema do user chọn ở UI (nếu có).
-        staging_schema = (req_source_schema or cfg.get("source_schema") or schemas["staging_schema"]).strip()
-        dim_schema = (req_schema or cfg.get("schema") or schemas["dim_schema"]).strip()
-        fact_schema = schemas["fact_schema"]
+        staging_schema = (req_source_schema or cfg.get("source_schema") or stg_saved.get("schema") or schemas["staging_schema"]).strip()
+        dim_schema = (req_schema or cfg.get("schema") or dim_saved.get("schema") or schemas["dim_schema"]).strip()
+        fact_schema = (fact_saved.get("schema") or schemas["fact_schema"]).strip()
         input_schema = staging_schema
         output_schema = dim_schema
     else:  # fact
-        staging_schema = schemas["staging_schema"]
-        dim_schema = (req_source_schema or cfg.get("source_schema") or schemas["dim_schema"]).strip()
-        fact_schema = (req_schema or cfg.get("schema") or schemas["fact_schema"]).strip()
+        staging_schema = (stg_saved.get("schema") or dim_saved.get("source_schema") or req_source_schema or schemas["staging_schema"]).strip()
+        dim_schema = (dim_saved.get("schema") or req_source_schema or cfg.get("source_schema") or schemas["dim_schema"]).strip()
+        fact_schema = (req_schema or cfg.get("schema") or fact_saved.get("schema") or schemas["fact_schema"]).strip()
         input_schema = dim_schema
         output_schema = fact_schema
 
@@ -1618,9 +1626,17 @@ def preview_fact():
                 if event_date_column and edt:
                     fact_column_source_map[event_date_column] = _raw_table_name(edt, source_name)
             if incremental_column:
-                incremental_column, ict = _resolve_col_any(incremental_column)
-                if incremental_column and ict:
-                    fact_column_source_map[incremental_column] = _raw_table_name(ict, source_name)
+                base_cols = _col_lookup(base_tbl)
+                if incremental_column.lower() not in base_cols:
+                    fallback_inc = next(
+                        (base_cols[c] for c in ("_loaded_at", "cdc_updated_at", "updated_at", "loaded_at") if c in base_cols),
+                        "",
+                    )
+                    incremental_column = fallback_inc
+                if incremental_column:
+                    incremental_column, ict = _resolve_col_any(incremental_column)
+                    if incremental_column and ict:
+                        fact_column_source_map[incremental_column] = _raw_table_name(ict, source_name)
 
         # Resolve measure columns by searching selected source tables (not always source_tables[0]).
         resolved_measures: list[str] = []
@@ -1784,8 +1800,46 @@ def preview_fact():
             actual_src = next((c[0] for c in cols if c[0].lower() == src_col.lower()), src_col)
             dm["fact_column"] = actual_src
             dm["source_column"] = actual_src
+            if not (dm.get("dim_lookup_column") or "").strip():
+                bk_cand = (
+                    dm.get("dim_bk_column")
+                    or dm.get("business_key")
+                    or dm.get("natural_key")
+                    or ""
+                ).strip()
+                if bk_cand:
+                    dm["dim_lookup_column"] = bk_cand if bk_cand.endswith("_nk") else f"{bk_cand}_nk"
+                    if not (dm.get("natural_key") or "").strip():
+                        dm["natural_key"] = bk_cand[:-3] if bk_cand.endswith("_nk") else bk_cand
+            # Auto-detect Dimension SK strategy from live target dim schema when omitted
+            if not (dm.get("sk_strategy") or "").strip():
+                dim_tbl_name = (dm.get("dim_table") or dm.get("dim_name") or "").strip()
+                dim_sk_name = (dm.get("dim_sk_column") or dm.get("surrogate_key") or "").strip()
+                dim_lookup_schema = (
+                    (_schema_config_by_context.get("dimension") or {}).get("schema")
+                    or fact_target_schema
+                    or fact_source_schema
+                )
+                if dim_tbl_name and dim_sk_name and dim_lookup_schema:
+                    try:
+                        dim_cols = db_service.list_columns(dim_tbl_name, schema_override=dim_lookup_schema)
+                        sk_dtype = next(
+                            (str(dt or "").lower() for cn, dt in dim_cols if cn.lower() == dim_sk_name.lower()),
+                            "",
+                        )
+                        if any(k in sk_dtype for k in ("bigint", "int", "serial", "numeric")):
+                            dm["sk_strategy"] = "sequence"
+                        elif "uuid" in sk_dtype:
+                            dm["sk_strategy"] = "uuid"
+                    except Exception:
+                        pass
 
         # Generate using DWGen FactGenerator
+        dim_ctx_schema = (
+            (_schema_config_by_context.get("dimension") or {}).get("schema")
+            or fact_target_schema
+            or fact_source_schema
+        )
         sql, validation_results = _fact_generator.generate_from_raw(
             fact_name=fact_name,
             source_tables=source_tables,
@@ -1808,7 +1862,7 @@ def preview_fact():
             snapshot_measures=snapshot_measures,
             milestone_dates=milestone_dates,
             source_ref_map=source_ref_map,
-            dimension_schema=fact_source_schema,
+            dimension_schema=dim_ctx_schema,
             source_schema=fact_source_schema,
             measure_source_map=measure_source_map,
             measure_numeric_map=measure_numeric_map,
@@ -2966,6 +3020,18 @@ def dbt_run_model():
             _restore_text_file(MODELS_DIR / "sources.yml", sources_backup[0], sources_backup[1])
 
 
+def _resolve_metadata_schema() -> str:
+    """Resolve metadata_schema consistently with _build_dbt_vars (dbt_project.yml -> current_config -> fallback)."""
+    schemas = _load_project_schema_vars()
+    proj_meta = schemas.get("metadata_schema")
+    if isinstance(proj_meta, str) and proj_meta.strip():
+        return proj_meta.strip()
+    if current_config and getattr(current_config, "metadata_schema", None):
+        return str(current_config.metadata_schema).strip()
+    base = (current_config.schema if current_config and current_config.schema else "dimfact").strip()
+    return f"{base}_meta"
+
+
 @app.route("/api/test-lab/watermark-debug", methods=["GET"])
 def api_test_lab_watermark_debug():
     """
@@ -2984,33 +3050,14 @@ def api_test_lab_watermark_debug():
         limit = int(request.args.get("limit") or 50)
         limit = max(1, min(500, limit))
 
-        md_schema = (current_config.metadata_schema or ((current_config.schema or "dimfact") + "_meta")).strip()
-        if not md_schema:
-            return jsonify({"success": False, "error": "Thiếu metadata_schema"}), 400
+        md_schema = _resolve_metadata_schema()
+        if not md_schema or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", md_schema):
+            return jsonify({"success": False, "error": "metadata_schema không hợp lệ"}), 400
 
-        if pipeline_name:
-            if not re.match(r"^[A-Za-z0-9_.\\-]+$", pipeline_name):
-                return jsonify({"success": False, "error": "pipeline_name không hợp lệ"}), 400
-            rows = db_service._execute(
-                f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
-                f"FROM {md_schema}.pipeline_state WHERE pipeline_name = '{pipeline_name}' "
-                f"LIMIT {limit}"
-            )
-        else:
-            rows = db_service._execute(
-                f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
-                f"FROM {md_schema}.pipeline_state ORDER BY pipeline_name LIMIT {limit}"
-            )
+        if pipeline_name and not re.match(r"^[A-Za-z0-9_.-]+$", pipeline_name):
+            return jsonify({"success": False, "error": "pipeline_name không hợp lệ"}), 400
 
-        result = []
-        for r in rows or []:
-            result.append({
-                "pipeline_name": r[0],
-                "last_log_file": str(r[1]).strip() if r[1] is not None else "",
-                "last_log_pos": int(r[2]) if r[2] is not None else 0,
-                "updated_at": r[3],
-            })
-
+        result = _test_lab_fetch_pipeline_state_rows(md_schema, pipeline_name, limit)
         return jsonify({"success": True, "rows": result, "metadata_schema": md_schema})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
@@ -3020,18 +3067,28 @@ def _test_lab_fetch_pipeline_state_rows(md_schema: str, pipeline_name: str = "",
     """Read pipeline_state rows for Test Lab endpoints."""
     if not db_service:
         return []
+    if not md_schema or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", md_schema):
+        raise ValueError("metadata_schema không hợp lệ")
     lim = max(1, min(5000, int(limit or 500)))
-    if pipeline_name:
-        rows = db_service._execute(
-            f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
-            f"FROM {md_schema}.pipeline_state WHERE pipeline_name = '{pipeline_name}' "
-            f"LIMIT {lim}"
-        )
-    else:
-        rows = db_service._execute(
-            f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
-            f"FROM {md_schema}.pipeline_state ORDER BY pipeline_name LIMIT {lim}"
-        )
+    if pipeline_name and not re.match(r"^[A-Za-z0-9_.-]+$", pipeline_name):
+        raise ValueError("pipeline_name không hợp lệ")
+    try:
+        if pipeline_name:
+            rows = db_service._execute(
+                f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
+                f"FROM {md_schema}.pipeline_state WHERE pipeline_name = '{pipeline_name}' "
+                f"LIMIT {lim}"
+            )
+        else:
+            rows = db_service._execute(
+                f"SELECT pipeline_name, last_log_file, last_log_pos, updated_at "
+                f"FROM {md_schema}.pipeline_state ORDER BY pipeline_name LIMIT {lim}"
+            )
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "does not exist" in msg or "doesn't exist" in msg or "undefinedtable" in msg:
+            return []
+        raise
     out: list[dict] = []
     for r in rows or []:
         out.append({
@@ -3229,7 +3286,7 @@ def api_test_lab_state_diff():
         if pipeline_name and not re.match(r"^[A-Za-z0-9_.\\-]+$", pipeline_name):
             return jsonify({"success": False, "error": "pipeline_name không hợp lệ"}), 400
 
-        md_schema = (current_config.metadata_schema or ((current_config.schema or "dimfact") + "_meta")).strip()
+        md_schema = _resolve_metadata_schema()
         current_rows = _test_lab_fetch_pipeline_state_rows(md_schema, pipeline_name, limit)
 
         before_map: dict[str, dict] = {}
@@ -3312,7 +3369,7 @@ def api_test_lab_idempotency_check():
     if not select_expr:
         return jsonify({"success": False, "error": "Thiếu select/models"}), 400
 
-    md_schema = (current_config.metadata_schema or ((current_config.schema or "dimfact") + "_meta")).strip()
+    md_schema = _resolve_metadata_schema()
     pipeline_name = (data.get("pipeline_name") or "").strip()
     limit = int(data.get("limit") or 500)
 
@@ -3911,11 +3968,6 @@ def dbt_write_and_run():
             body["runtime_aliases"] = runtime_alias_by_model
         if error_msg:
             body["error"] = _strip_ansi(error_msg)
-
-        # Runtime evidence: after successful run, inspect dim row counts for SCD2.
-        if success:
-            for name, sql in models_to_run:
-                _try_postrun_dim_diagnostics(name, sql)
 
         return jsonify(body), 200
     except FileNotFoundError:

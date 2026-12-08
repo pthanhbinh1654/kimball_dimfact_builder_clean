@@ -298,6 +298,12 @@ class DimensionGenerator:
         )
         if config.scd_type.value in (2, 6) and first_table:
             existing_src = {t[2] for t in col_sel if len(t) >= 3}
+            # Always project explicitly configured change_timestamp_column / fallback into source CTE
+            # so _effective_ts uses the real change timestamp even when omitted from DIM output columns.
+            for explicit_ts in (change_ts, fallback_ts):
+                if explicit_ts and explicit_ts not in existing_src:
+                    col_sel.append((explicit_ts, first_table, explicit_ts))
+                    existing_src.add(explicit_ts)
             # Inject timestamp-like columns used cho _effective_ts
             for src_col in _ts_cols:
                 if src_col not in existing_src and src_col in all_known_cols:

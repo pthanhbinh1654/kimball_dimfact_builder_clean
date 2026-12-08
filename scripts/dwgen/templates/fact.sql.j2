@@ -468,8 +468,10 @@ joined as (
     on coalesce(cast(source.{{ q }}{{ fact_col }}{{ q }} as {{ txt_type }}), '-1')
        = coalesce(cast({{ lookup.dim_name }}.{{ q }}{{ dim_join_col }}{{ q }} as {{ txt_type }}), '-1')
 {# System-time join: luôn lấy current dimension, và loại bản ghi deleted. #}
+{% if is_scd2 %}
         and {% if db_type == 'mysql' %}coalesce({{ lookup.dim_name }}.{{ q }}is_current{{ q }}, 0) <> 0{% else %}coalesce({{ lookup.dim_name }}.{{ q }}is_current{{ q }}, false) is true{% endif %}
         and {% if db_type == 'mysql' %}coalesce({{ lookup.dim_name }}.{{ q }}is_deleted{{ q }}, 0) = 0{% else %}coalesce({{ lookup.dim_name }}.{{ q }}is_deleted{{ q }}, false) is not true{% endif %}
+{% endif %}
 {% endfor %}
 {% endif %}
 
