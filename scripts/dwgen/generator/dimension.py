@@ -24,36 +24,6 @@ from dwgen.validator.engine import ValidationEngine
 # Kimball: dimension chỉ chứa business context, không metadata CDC/Airbyte
 _METADATA_PATTERN = re.compile(r"^(_airbyte|_ab_|_ab_cdc)", re.I)
 
-# region agent log
-import json as _agent_json
-import time as _agent_time
-from pathlib import Path as _AgentPath
-
-
-def _agent_debug_log(run_id: str, hypothesis_id: str, location: str, message: str, data: dict) -> None:
-    """
-    Lightweight NDJSON logger for debug mode.
-    Writes to /home/b2203708/projects/TT/Dimfact/.cursor/debug.log
-    """
-    try:
-        log_path = _AgentPath("/home/b2203708/projects/TT/Dimfact/.cursor/debug.log")
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "id": f"log_{int(_agent_time.time() * 1000)}",
-            "timestamp": int(_agent_time.time() * 1000),
-            "runId": run_id,
-            "hypothesisId": hypothesis_id,
-            "location": location,
-            "message": message,
-            "data": data,
-        }
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(_agent_json.dumps(payload, ensure_ascii=False) + "\n")
-    except Exception:
-        # Logging must never break main flow
-        pass
-# endregion
-
 
 def _is_metadata_column(name: str) -> bool:
     """Cột metadata kỹ thuật (Airbyte/CDC) - không đưa vào dimension. Kể cả alias person_X__ab_cdc_*."""
@@ -453,31 +423,6 @@ class DimensionGenerator:
             for t in col_sel:
                 if len(t) >= 3 and any(ts in str(t[2]).lower() for ts in ("date", "time", "updated", "modified", "create")):
                     effective_ts_candidates.append(t[0])
-
-        # Debug instrumentation: capture SCD2 generation context
-        try:
-            _agent_debug_log(
-                run_id="pre-fix",
-                hypothesis_id="dim-one-row",
-                location="dwgen/generator/dimension.py:generate",
-                message="SCD dimension generation context",
-                data={
-                    "dim_name": config.name,
-                    "source_tables": raw_tables,
-                    "business_key": config.business_key,
-                    "business_keys": business_keys,
-                    "scd_type": config.scd_type.value,
-                    "attr_count": len(dim_attributes),
-                    "out_attr_count": len(out_attrs_filtered),
-                    "cdc_deleted_col": cdc_deleted_col,
-                    "cdc_order_col": cdc_order_col,
-                    "effective_ts_candidates": effective_ts_candidates,
-                    "out_includes_business_key": (config.business_key in out_attrs),
-                    "out_filtered_includes_business_key": (config.business_key in out_attrs_filtered),
-                },
-            )
-        except Exception:
-            pass
 
         # SCD3 columns: sinh cặp current_<attr> + previous_<attr>
         scd3_cols = list(getattr(config, "scd3_columns", None) or [])

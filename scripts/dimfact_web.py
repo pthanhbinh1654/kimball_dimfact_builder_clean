@@ -243,144 +243,8 @@ def _build_temp_profile_dir() -> tempfile.TemporaryDirectory:
     profile_path.write_text(_yaml.dump(profile, allow_unicode=True, sort_keys=False), encoding="utf-8")
     return tmp_dir
 
-def _agent_debug_log(run_id: str, hypothesis_id: str, location: str, message: str, data: dict) -> None:
-    """NDJSON debug logger for runtime evidence (no secrets)."""
-    try:
-        log_path = (PROJECT_ROOT / ".cursor" / "debug.log")
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "id": f"log_{int(_agent_time.time() * 1000)}",
-            "timestamp": int(_agent_time.time() * 1000),
-            "runId": run_id,
-            "hypothesisId": hypothesis_id,
-            "location": location,
-            "message": message,
-            "data": data,
-        }
-        with log_path.open("a", encoding="utf-8") as f:
-            f.write(_agent_json.dumps(payload, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-
 def _pg_quote_ident(name: str) -> str:
     return '"' + (name or "").replace('"', '""') + '"'
-
-def _try_postrun_dim_diagnostics(model_name: str, sql_text: str) -> None:
-    """Post-run checks to confirm row counts for SCD2 dims."""
-    global db_service, current_config
-    if not db_service or not current_config:
-        return
-    if current_config.dbtype != "postgres":
-        return
-    if not model_name or not model_name.startswith("dim_"):
-        return
-    # Heuristic: only for SCD2 incremental dims
-    if "SCD Type: 2" not in (sql_text or ""):
-        return
-
-    schema = (current_config.schema or "public").strip()
-    rel = f"{_pg_quote_ident(schema)}.{_pg_quote_ident(model_name)}"
-
-    # Try to discover BK from header comment: "-- Business Key: <bk>"
-    bk = ""
-    try:
-        import re as _re
-        m = _re.search(r"--\\s*Business Key:\\s*([A-Za-z0-9_]+)", sql_text or "")
-        if m:
-            bk = m.group(1)
-    except Exception:
-        bk = ""
-    bk_nk = f"{bk}_nk" if bk else ""
-
-    # Try to discover source() macro target: source('<src_name>', '<table_name>')
-    src_schema = ""
-    src_table = ""
-    try:
-        import re as _re
-        m2 = _re.search(r"source\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)", sql_text or "")
-        if m2:
-            src_schema = m2.group(1)
-            src_table = m2.group(2)
-    except Exception:
-        src_schema, src_table = "", ""
-
-    try:
-        row_count = db_service._execute(f"select count(*) from {rel}")[0][0]
-    except Exception as e:
-        _agent_debug_log(
-            run_id="post-run",
-            hypothesis_id="scd2-only-one",
-            location="scripts/dimfact_web.py:_try_postrun_dim_diagnostics",
-            message="Failed to query dim row count",
-            data={"model": model_name, "schema": schema, "error": str(e)},
-        )
-        return
-
-    distinct_nk = None
-    if bk_nk:
-        try:
-            distinct_nk = db_service._execute(
-                f"select count(distinct {_pg_quote_ident(bk_nk)}) from {rel}"
-            )[0][0]
-        except Exception:
-            distinct_nk = None
-
-    try:
-        minmax = db_service._execute(
-            f"select min(effective_date), max(effective_date) from {rel}"
-        )[0]
-        min_eff, max_eff = minmax[0], minmax[1]
-    except Exception:
-        min_eff, max_eff = None, None
-
-    # Source table sanity check (best-effort): assume src_schema.src_table exists physically.
-    src_row_count = None
-    src_distinct_bk = None
-    src_min_updated = None
-    src_max_updated = None
-    if src_schema and src_table:
-        try:
-            src_rel = f"{_pg_quote_ident(src_schema)}.{_pg_quote_ident(src_table)}"
-            src_row_count = db_service._execute(f"select count(*) from {src_rel}")[0][0]
-            if bk:
-                try:
-                    src_distinct_bk = db_service._execute(
-                        f"select count(distinct {_pg_quote_ident(bk)}) from {src_rel}"
-                    )[0][0]
-                except Exception:
-                    src_distinct_bk = None
-            # Try CDC updated_at min/max if exists
-            try:
-                src_min_updated, src_max_updated = db_service._execute(
-                    f'select min("_ab_cdc_updated_at"), max("_ab_cdc_updated_at") from {src_rel}'
-                )[0]
-            except Exception:
-                src_min_updated, src_max_updated = None, None
-        except Exception:
-            src_row_count = None
-
-    _agent_debug_log(
-        run_id="post-run",
-        hypothesis_id="scd2-only-one",
-        location="scripts/dimfact_web.py:_try_postrun_dim_diagnostics",
-        message="Post-run dim diagnostics",
-        data={
-            "model": model_name,
-            "schema": schema,
-            "row_count": row_count,
-            "business_key": bk,
-            "business_key_nk": bk_nk,
-            "distinct_nk": distinct_nk,
-            "min_effective_date": str(min_eff) if min_eff is not None else None,
-            "max_effective_date": str(max_eff) if max_eff is not None else None,
-            "source_schema_from_sql": src_schema,
-            "source_table_from_sql": src_table,
-            "source_row_count": src_row_count,
-            "source_distinct_bk": src_distinct_bk,
-            "source_min__ab_cdc_updated_at": str(src_min_updated) if src_min_updated is not None else None,
-            "source_max__ab_cdc_updated_at": str(src_max_updated) if src_max_updated is not None else None,
-        },
-    )
 
 
 # ============================================================================
@@ -5684,6 +5548,8 @@ def _run_command_live(cmd_parts: list[str], run_id: str, env: dict, timeout_s: i
             stdout=PIPE,
             stderr=STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             bufsize=1,
         )
@@ -6011,6 +5877,19 @@ def api_pipeline_logs(run_id):
 
 
 if __name__ == "__main__":
+    host = os.environ.get("DIMFACT_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        port = int(os.environ.get("DIMFACT_PORT", "5050"))
+    except ValueError:
+        port = 5050
+    debug_requested = os.environ.get("DIMFACT_DEBUG", "").strip().lower() in ("1", "true", "yes")
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    debug_enabled = debug_requested and (
+        is_loopback or os.environ.get("DIMFACT_ALLOW_UNSAFE_DEBUG", "").strip() == "1"
+    )
+    if debug_requested and not debug_enabled:
+        print("⚠️  Blocked debug=True on non-loopback host (set DIMFACT_ALLOW_UNSAFE_DEBUG=1 to override).")
+
     print("=" * 60)
     print("🚀 Dimfact Web Server")
     print("=" * 60)
@@ -6019,7 +5898,7 @@ if __name__ == "__main__":
     print(
         f"🎨 Vue dist: {'✓ ready' if vue_dist_ready else '✗ not built (cd web && npm run build:dist hoặc npm run build)'}"
     )
-    print(f"🌐 Open browser: http://localhost:5050")
+    print(f"🌐 Open browser: http://{host}:{port} (debug={'ON' if debug_enabled else 'OFF'})")
     print("=" * 60)
 
-    app.run(host="0.0.0.0", port=5050, debug=True, use_reloader=False)
+    app.run(host=host, port=port, debug=debug_enabled, use_reloader=False)

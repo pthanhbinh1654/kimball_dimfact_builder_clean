@@ -323,9 +323,7 @@ grain_dedup_rn as (
         row_number() over (
             partition by {% for gc in grain_columns %}source.{{ q }}{{ gc }}{{ q }}{% if not loop.last %}, {% endif %}{% endfor %}
             order by
-            {% if 'cdc_updated_at' in fact_columns %}
-                source.{{ q }}cdc_updated_at{{ q }} desc{{ nl }}
-            {% elif _has_evt %}
+            {% if _has_evt %}
                 source.{{ q }}{{ event_date_column }}{{ q }} desc{{ nl }}
             {% elif incremental_column | default('') | string | trim %}
                 source.{{ q }}{{ incremental_column }}{{ q }} desc{{ nl }}
