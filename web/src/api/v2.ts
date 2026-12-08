@@ -99,7 +99,7 @@ export interface RunModelResult {
   layer: string
   schema: string
   materialized: string
-  status: 'pass' | 'fail'
+  status: 'pending' | 'running' | 'pass' | 'fail'
   duration_sec: number
   row_count: number | null
   error: string | null
@@ -113,6 +113,13 @@ export interface RunTestResult {
   error: string | null
 }
 
+export interface RunProgress {
+  completed: number
+  total: number
+  percent: number
+  current_item: string
+}
+
 export interface RunRecord {
   run_id: string
   status: 'running' | 'success' | 'failed'
@@ -121,6 +128,7 @@ export interface RunRecord {
   started_at: string
   finished_at: string | null
   duration_sec: number
+  progress?: RunProgress
   models: RunModelResult[]
   tests: RunTestResult[]
   logs: string[]

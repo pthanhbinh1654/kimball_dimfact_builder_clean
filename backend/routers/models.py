@@ -15,6 +15,7 @@ from backend.generators.dimension import (
     save_dimension_model,
 )
 from backend.generators.fact import build_fact_sql, save_fact_model
+from backend.generators.sources_yml import remove_model_from_yml
 from backend.generators.staging import (
     build_staging_sql,
     default_staging_name,
@@ -110,6 +111,8 @@ def delete_model(layer: str, name: str):
         if not target.exists():
             return jsonify({"error": f"Model '{name}' không tồn tại."}), 404
         target.unlink()
+        yml_name = "_stg.yml" if layer == "staging" else "_marts.yml"
+        remove_model_from_yml(project_dir / "models" / layer / yml_name, name)
         return jsonify({"success": True, "deleted": f"models/{layer}/{name}.sql"})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400

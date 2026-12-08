@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,31 @@ _REF_RE = re.compile(r"\{\{\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}")
 _SK_RE = re.compile(r"\{\{\s*dbt_utils\.generate_surrogate_key\(\s*\[(.*?)\]\s*\)\s*\}\}", re.DOTALL)
 
 
+def plan_execution_order(
+    *,
+    project_dir: Path,
+    default_staging_schema: str,
+    default_target_schema: str,
+    select_models: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Return the topologically ordered list of models queued for execution."""
+    models = _load_models(project_dir, default_staging_schema, default_target_schema)
+    ordered = _topological_sort(models, select_models)
+    return [
+        {
+            "name": name,
+            "layer": models[name]["layer"],
+            "schema": models[name]["schema"],
+            "materialized": models[name]["materialized"],
+            "status": "pending",
+            "duration_sec": 0.0,
+            "row_count": None,
+            "error": None,
+        }
+        for name in ordered
+    ]
+
+
 def run_dag_build(
     *,
     engine: Engine,
@@ -31,6 +57,7 @@ def run_dag_build(
     default_staging_schema: str,
     default_target_schema: str,
     select_models: list[str] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Compile and execute dbt models + YAML data tests in topological order against live DB."""
     source_map = _load_source_schemas(project_dir)
@@ -47,78 +74,51 @@ def run_dag_build(
 
     for model_name in ordered:
         m = models[model_name]
+        if on_event:
+            on_event({"kind": "model", "event": "start", "name": model_name})
         t0 = time.perf_counter()
         try:
             compiled = _compile_model_sql(m["sql"], db_type, source_map, ref_schemas)
             _materialize(engine, db_type, m["schema"], model_name, m["materialized"], compiled)
             row_count = _count_rows(engine, db_type, m["schema"], model_name)
             dur = round(time.perf_counter() - t0, 2)
-            model_results.append(
-                {
-                    "name": model_name,
-                    "layer": m["layer"],
-                    "schema": m["schema"],
-                    "materialized": m["materialized"],
-                    "status": "pass",
-                    "duration_sec": dur,
-                    "row_count": row_count,
-                    "error": None,
-                }
-            )
-            logs.append(f"PASS {m['schema']}.{model_name} ({m['materialized']}, {row_count} dòng, {dur}s)")
+            rec = {"name": model_name, "layer": m["layer"], "schema": m["schema"], "materialized": m["materialized"],
+                   "status": "pass", "duration_sec": dur, "row_count": row_count, "error": None}
+            msg = f"PASS {m['schema']}.{model_name} ({m['materialized']}, {row_count} dòng, {dur}s)"
         except Exception as exc:
             failed = True
             dur = round(time.perf_counter() - t0, 2)
-            model_results.append(
-                {
-                    "name": model_name,
-                    "layer": m["layer"],
-                    "schema": m["schema"],
-                    "materialized": m["materialized"],
-                    "status": "fail",
-                    "duration_sec": dur,
-                    "row_count": None,
-                    "error": str(exc),
-                }
-            )
-            logs.append(f"FAIL {model_name}: {exc}")
+            rec = {"name": model_name, "layer": m["layer"], "schema": m["schema"], "materialized": m["materialized"],
+                   "status": "fail", "duration_sec": dur, "row_count": None, "error": str(exc)}
+            msg = f"FAIL {model_name}: {exc}"
+        model_results.append(rec)
+        logs.append(msg)
+        if on_event:
+            on_event({"kind": "model", "event": "done", **rec, "log": msg})
+        if failed:
             break
 
     if not failed:
         executed_set = set(ordered)
-        tests = _load_yaml_tests(project_dir)
-        for t in tests:
+        for t in _load_yaml_tests(project_dir):
             if t["model"] not in executed_set or t["model"] not in ref_schemas:
                 continue
             t0 = time.perf_counter()
-            schema = ref_schemas[t["model"]]
-            failures, err = _execute_data_test(engine, db_type, schema, t["model"], t["column"], t["test"])
+            failures, err = _execute_data_test(engine, db_type, ref_schemas[t["model"]], t["model"], t["column"], t["test"])
             dur = round(time.perf_counter() - t0, 2)
             status = "pass" if (err is None and failures == 0) else "fail"
-            if status == "fail":
-                failed = True
+            failed = failed or status == "fail"
             test_name = f"{t['test']}_{t['model']}_{t['column']}"
-            test_results.append(
-                {
-                    "name": test_name,
-                    "model": t["model"],
-                    "column": t["column"],
-                    "test": t["test"],
-                    "status": status,
-                    "failures": failures,
-                    "duration_sec": dur,
-                    "error": err,
-                }
-            )
-            logs.append(f"{status.upper()} test {test_name} (vi phạm: {failures})")
+            trec = {"name": test_name, "model": t["model"], "column": t["column"], "test": t["test"],
+                    "status": status, "failures": failures, "duration_sec": dur, "error": err}
+            test_results.append(trec)
+            msg = f"{status.upper()} test {test_name} (vi phạm: {failures})"
+            logs.append(msg)
+            if on_event:
+                on_event({"kind": "test", "event": "done", **trec, "log": msg})
 
-    return {
-        "status": "failed" if failed else "success",
-        "execution_mode": "builtin_dag",
-        "models": model_results,
-        "tests": test_results,
-        "logs": logs,
-    }
+    return {"status": "failed" if failed else "success", "execution_mode": "builtin_dag",
+            "models": model_results, "tests": test_results, "logs": logs}
 
 
 def _load_source_schemas(project_dir: Path) -> dict[tuple[str, str], str]:

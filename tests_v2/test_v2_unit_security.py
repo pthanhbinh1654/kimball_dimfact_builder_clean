@@ -117,3 +117,16 @@ def test_workspace_isolates_dbt_projects_per_db_dialect(tmp_path: Path, monkeypa
     assert pg_dir != mysql_dir
     assert "postgres__shop_analytics" in str(pg_dir)
     assert "mysql__shop_analytics" in str(mysql_dir)
+
+
+def test_dbt_stream_parser_extracts_live_model_and_test_events():
+    from backend.services.dbt_stream_parser import parse_dbt_line
+
+    e1 = parse_dbt_line("14:01:02  1 of 9 START sql view model analytics_stg.stg_shop__customers ... [RUN]")
+    assert e1 == {"kind": "model", "event": "start", "name": "stg_shop__customers"}
+
+    e2 = parse_dbt_line("14:01:02  1 of 9 OK created sql view model analytics_stg.stg_shop__customers ... [CREATE VIEW in 0.14s]")
+    assert e2 == {"kind": "model", "event": "done", "name": "stg_shop__customers", "status": "pass", "duration_sec": 0.14}
+
+    e3 = parse_dbt_line("14:01:04  3 of 9 PASS unique_dim_customers_customers_sk .... [PASS in 0.08s]")
+    assert e3 == {"kind": "test", "event": "done", "name": "unique_dim_customers_customers_sk", "status": "pass", "failures": 0, "duration_sec": 0.08}

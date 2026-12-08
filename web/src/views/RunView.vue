@@ -26,6 +26,20 @@ let pollTimer: number | null = null
 const isRunning = computed(() => activeRun.value?.status === 'running')
 const passedModels = computed(() => (activeRun.value?.models || []).filter((m) => m.status === 'pass').length)
 const passedTests = computed(() => (activeRun.value?.tests || []).filter((t) => t.status === 'pass').length)
+const progressPct = computed(() => {
+  if (!activeRun.value) return 0
+  if (activeRun.value.status === 'success') return 100
+  return activeRun.value.progress?.percent ?? 0
+})
+const currentStepText = computed(() => activeRun.value?.progress?.current_item || 'Đang thực thi...')
+const lastLogLine = computed(() => {
+  const logs = activeRun.value?.logs || []
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const ln = (logs[i] || '').trim()
+    if (ln && !/^\d{2}:\d{2}:\d{2}$/.test(ln)) return ln
+  }
+  return ''
+})
 
 function stopPolling() {
   if (pollTimer !== null) {
@@ -46,7 +60,7 @@ function startPolling(runId: string) {
     } catch {
       stopPolling()
     }
-  }, 800)
+  }, 350)
 }
 
 async function handleRunBuild(runAll = true) {
@@ -102,7 +116,7 @@ onBeforeUnmount(stopPolling)
       <div>
         <h1>3. Chạy &amp; Kiểm tra dữ liệu</h1>
         <p class="muted">
-          Chạy toàn bộ chuỗi Staging → Dimension → Fact theo đúng thứ tự phụ thuộc, tự động kiểm tra chất lượng và xem dữ liệu đầu ra.
+          Theo dõi trực tiếp tiến độ từng bảng từ <strong>Staging → Dimension → Fact</strong> theo thời gian thực và xem kết quả ngay sau khi hoàn tất.
         </p>
       </div>
       <div class="row-actions">
@@ -112,7 +126,7 @@ onBeforeUnmount(stopPolling)
           :disabled="!studio.connected || studio.models.length === 0 || isRunning || starting"
           @click="handleRunBuild(true)"
         >
-          {{ isRunning ? 'Đang chạy pipeline...' : '▶ Chạy toàn bộ (dbt build)' }}
+          {{ isRunning ? '⟳ Đang chạy...' : '▶ Chạy toàn bộ (dbt build)' }}
         </button>
         <button type="button" class="btn" @click="router.push('/lineage')">
           Xem Sơ đồ luồng →
@@ -148,36 +162,43 @@ onBeforeUnmount(stopPolling)
       </button>
     </details>
 
-    <!-- Active Run Results -->
+    <!-- Active Run Live Progress + Results -->
     <div v-if="activeRun" class="run-results">
-      <div
-        class="alert"
-        :class="
-          activeRun.status === 'success'
-            ? 'alert-success'
-            : activeRun.status === 'failed'
-              ? 'alert-error'
-              : 'alert-info'
-        "
-      >
+      <div class="card progress-card" :class="`st-${activeRun.status}`">
         <div class="status-bar">
-          <strong>
-            {{
-              activeRun.status === 'running'
-                ? 'Đang thực thi...'
-                : activeRun.status === 'success'
-                  ? `Hoàn tất thành công (${passedModels}/${activeRun.models.length} mô hình, ${passedTests}/${activeRun.tests.length} kiểm tra)`
-                  : `Chạy thất bại: ${activeRun.error || 'Xem chi tiết lỗi bên dưới'}`
-            }}
-          </strong>
-          <span class="badge">
-            {{ activeRun.execution_mode === 'native_dbt' ? 'dbt Core' : 'DAG Executor' }} · {{ activeRun.duration_sec }}s
-          </span>
+          <div class="status-title">
+            <span v-if="isRunning" class="spinner" aria-hidden="true" />
+            <strong>
+              {{
+                isRunning
+                  ? currentStepText
+                  : activeRun.status === 'success'
+                    ? `Hoàn tất thành công (${passedModels}/${activeRun.models.length} mô hình, ${passedTests}/${activeRun.tests.length} kiểm tra)`
+                    : `Chạy thất bại: ${activeRun.error || 'Xem chi tiết lỗi bên dưới'}`
+              }}
+            </strong>
+          </div>
+          <div class="row-actions">
+            <span class="badge badge-accent">{{ progressPct }}%</span>
+            <span class="badge">
+              {{ activeRun.execution_mode === 'native_dbt' ? 'dbt Core' : 'DAG Executor' }} · {{ activeRun.duration_sec }}s
+            </span>
+          </div>
         </div>
+
+        <div class="progress-track" role="progressbar" :aria-valuenow="progressPct" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-fill" :class="`fill-${activeRun.status}`" :style="{ width: `${Math.max(4, progressPct)}%` }" />
+        </div>
+
+        <p v-if="isRunning && lastLogLine" class="live-ticker">
+          <code>{{ lastLogLine }}</code>
+        </p>
       </div>
 
       <div v-if="activeRun.models.length > 0" class="card" style="margin-bottom: 16px">
-        <h2 class="card-title">Kết quả từng mô hình ({{ activeRun.models.length }})</h2>
+        <h2 class="card-title">
+          Tiến độ từng mô hình ({{ passedModels }}/{{ activeRun.models.length }} hoàn thành)
+        </h2>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -193,18 +214,23 @@ onBeforeUnmount(stopPolling)
               </tr>
             </thead>
             <tbody>
-              <tr v-for="m in activeRun.models" :key="m.name">
+              <tr
+                v-for="m in activeRun.models"
+                :key="m.name"
+                :class="{ 'row-running': m.status === 'running', 'row-fail': m.status === 'fail' }"
+              >
                 <td><strong>{{ m.name }}</strong></td>
                 <td><span class="badge">{{ m.layer }}</span></td>
                 <td><code>{{ m.schema }}</code></td>
                 <td class="muted">{{ m.materialized }}</td>
                 <td>
-                  <span class="badge" :class="m.status === 'pass' ? 'badge-success' : 'badge-danger'">
-                    {{ m.status === 'pass' ? 'PASS' : 'FAIL' }}
-                  </span>
+                  <span v-if="m.status === 'pass'" class="badge badge-success">✓ PASS</span>
+                  <span v-else-if="m.status === 'fail'" class="badge badge-danger">✕ FAIL</span>
+                  <span v-else-if="m.status === 'running'" class="badge badge-accent">⟳ Đang chạy...</span>
+                  <span v-else class="badge">⏳ Chờ chạy</span>
                 </td>
                 <td>{{ m.row_count ?? '—' }}</td>
-                <td class="muted">{{ m.duration_sec }}s</td>
+                <td class="muted">{{ m.duration_sec > 0 ? `${m.duration_sec}s` : '—' }}</td>
                 <td>
                   <button
                     v-if="m.status === 'pass'"
@@ -214,7 +240,8 @@ onBeforeUnmount(stopPolling)
                   >
                     Xem dữ liệu
                   </button>
-                  <span v-else class="muted">{{ m.error }}</span>
+                  <span v-else-if="m.status === 'fail'" class="muted">{{ m.error }}</span>
+                  <span v-else class="muted">—</span>
                 </td>
               </tr>
             </tbody>
@@ -281,12 +308,74 @@ onBeforeUnmount(stopPolling)
   flex-wrap: wrap;
   margin-bottom: 18px;
 }
+.progress-card {
+  margin-bottom: 16px;
+  border-left: 4px solid var(--accent);
+}
+.progress-card.st-success {
+  border-left-color: var(--success);
+}
+.progress-card.st-failed {
+  border-left-color: var(--danger);
+}
 .status-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.status-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: spin 0.75s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.progress-fill.fill-success {
+  background: var(--success);
+}
+.progress-fill.fill-failed {
+  background: var(--danger);
+}
+.live-ticker {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-running {
+  background: var(--accent-soft);
+}
+.row-fail {
+  background: var(--danger-soft);
 }
 .chip-grid {
   display: flex;

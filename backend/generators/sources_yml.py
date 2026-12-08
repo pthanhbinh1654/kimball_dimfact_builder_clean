@@ -89,3 +89,19 @@ def upsert_model_yml(
         encoding="utf-8",
     )
     return yml_path
+
+
+def remove_model_from_yml(yml_path: Path, model_name: str) -> None:
+    """Remove a deleted model entry from _stg.yml or _marts.yml so dbt emits zero stale warnings."""
+    if not yml_path.exists():
+        return
+    loaded = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("models"), list):
+        return
+    kept = [m for m in loaded["models"] if not (isinstance(m, dict) and m.get("name") == model_name)]
+    if len(kept) != len(loaded["models"]):
+        loaded["models"] = kept
+        yml_path.write_text(
+            yaml.safe_dump(loaded, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )

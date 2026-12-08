@@ -3,12 +3,14 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { extractApiError, modelsApi, type DimLookup, type ModelSummary } from '@/api/v2'
 import HelpTip from '@/components/HelpTip.vue'
+import ModelBlueprint from '@/components/ModelBlueprint.vue'
 import { useStudioStore } from '@/stores/studio'
 
 const router = useRouter()
 const studio = useStudioStore()
 
 const activeTab = ref<'staging' | 'dimension' | 'fact'>('staging')
+const previewTab = ref<'visual' | 'sql'>('visual')
 const busy = ref(false)
 const errorMsg = ref('')
 const successMsg = ref('')
@@ -48,6 +50,7 @@ const fctWhere = ref('')
 
 const stagingModels = computed(() => studio.models.filter((m) => m.layer === 'staging'))
 const dimModels = computed(() => studio.models.filter((m) => m.kind === 'dimension'))
+const factModels = computed(() => studio.models.filter((m) => m.kind === 'fact'))
 
 const dimBaseCols = computed(() => stagingModels.value.find((m) => m.name === dimStaging.value)?.columns || [])
 const dimJoinCols = computed(() => stagingModels.value.find((m) => m.name === dimJoinModel.value)?.columns || [])
@@ -205,6 +208,7 @@ async function handleDimAction(save: boolean) {
     const { data } = save ? await modelsApi.saveDimension(dimPayload()) : await modelsApi.previewDimension(dimPayload())
     previewTitle.value = data.model_name
     previewSql.value = data.sql
+    if (!save) previewTab.value = 'sql'
     if (save) {
       await studio.refreshModels()
       successMsg.value = `Đã lưu Dimension '${data.model_name}'.`
@@ -286,6 +290,7 @@ async function handleFactAction(save: boolean) {
     const { data } = save ? await modelsApi.saveFact(factPayload()) : await modelsApi.previewFact(factPayload())
     previewTitle.value = data.model_name
     previewSql.value = data.sql
+    if (!save) previewTab.value = 'sql'
     if (save) {
       await studio.refreshModels()
       successMsg.value = `Đã lưu Fact '${data.model_name}'.`
@@ -303,6 +308,7 @@ async function inspectExistingModel(m: ModelSummary) {
     const { data } = await modelsApi.get(m.layer, m.name)
     previewTitle.value = `${data.name} (${data.path})`
     previewSql.value = data.sql
+    previewTab.value = 'sql'
   } catch (err) {
     errorMsg.value = extractApiError(err)
   }
@@ -351,40 +357,54 @@ onMounted(async () => {
     <div v-if="errorMsg" class="alert alert-error" role="alert">{{ errorMsg }}</div>
     <div v-if="successMsg" class="alert alert-success">{{ successMsg }}</div>
 
-    <!-- Unified 3-tab bar -->
-    <div class="sub-tabs" role="tablist" aria-label="Tầng mô hình">
+    <!-- Visual Pipeline Flow Bar: Sources -> Staging -> Dimension -> Fact -->
+    <div class="pipeline-flow" role="tablist" aria-label="Dòng chảy tạo mô hình">
+      <RouterLink to="/sources" class="flow-card flow-source">
+        <span class="flow-step">Nguồn gốc</span>
+        <strong>{{ studio.tables.length }} bảng DB</strong>
+        <small class="muted">{{ studio.activeSchema || 'Chưa chọn' }}</small>
+      </RouterLink>
+      <span class="flow-arrow" aria-hidden="true">→</span>
+
       <button
         type="button"
         role="tab"
-        class="tab-btn"
+        class="flow-card flow-staging"
         :aria-selected="activeTab === 'staging'"
-        :class="{ active: activeTab === 'staging' }"
+        :class="{ active: activeTab === 'staging', done: stagingModels.length > 0 }"
         @click="activeTab = 'staging'"
       >
-        A. Làm sạch (Staging)
-        <span class="badge">{{ stagingModels.length }}</span>
+        <span class="flow-step">A. Làm sạch (Staging)</span>
+        <strong>{{ stagingModels.length }} bảng</strong>
+        <small class="muted">Chuẩn hóa 1-1</small>
       </button>
+      <span class="flow-arrow" aria-hidden="true">→</span>
+
       <button
         type="button"
         role="tab"
-        class="tab-btn"
+        class="flow-card flow-dim"
         :aria-selected="activeTab === 'dimension'"
-        :class="{ active: activeTab === 'dimension' }"
+        :class="{ active: activeTab === 'dimension', done: dimModels.length > 0 }"
         @click="activeTab = 'dimension'"
       >
-        B. Danh mục (Dimension)
-        <span class="badge">{{ dimModels.length }}</span>
+        <span class="flow-step">B. Danh mục (Dimension)</span>
+        <strong>{{ dimModels.length }} bảng</strong>
+        <small class="muted">Khách hàng, Sản phẩm, Ngày</small>
       </button>
+      <span class="flow-arrow" aria-hidden="true">→</span>
+
       <button
         type="button"
         role="tab"
-        class="tab-btn"
+        class="flow-card flow-fact"
         :aria-selected="activeTab === 'fact'"
-        :class="{ active: activeTab === 'fact' }"
+        :class="{ active: activeTab === 'fact', done: factModels.length > 0 }"
         @click="activeTab = 'fact'"
       >
-        C. Giao dịch / Chỉ số (Fact)
-        <span class="badge">{{ studio.models.filter((m) => m.kind === 'fact').length }}</span>
+        <span class="flow-step">C. Giao dịch (Fact)</span>
+        <strong>{{ factModels.length }} bảng</strong>
+        <small class="muted">Nối Dim + Số liệu</small>
       </button>
     </div>
 
@@ -723,29 +743,97 @@ onMounted(async () => {
         </template>
       </div>
 
-      <!-- RIGHT: Live SQL Preview + Created Models List -->
+      <!-- RIGHT: Visual Blueprint + SQL Preview + Layer-Grouped Models -->
       <div class="right-col">
         <div class="card">
-          <h2 class="card-title">{{ previewTitle }}</h2>
-          <pre v-if="previewSql" class="sql-box">{{ previewSql }}</pre>
-          <p v-else class="muted">SQL chuẩn dbt (~25–45 dòng) sẽ hiện ở đây khi bạn bấm Xem trước hoặc Lưu mô hình.</p>
+          <div class="preview-head">
+            <div class="preview-tabs" role="tablist" aria-label="Chế độ xem trước">
+              <button
+                type="button"
+                role="tab"
+                class="ptab"
+                :aria-selected="previewTab === 'visual'"
+                :class="{ active: previewTab === 'visual' }"
+                @click="previewTab = 'visual'"
+              >
+                Sơ đồ trực quan
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="ptab"
+                :aria-selected="previewTab === 'sql'"
+                :class="{ active: previewTab === 'sql' }"
+                @click="previewTab = 'sql'"
+              >
+                Mã SQL dbt
+              </button>
+            </div>
+            <span v-if="previewTab === 'sql' && previewSql" class="muted">{{ previewTitle }}</span>
+          </div>
+
+          <ModelBlueprint
+            v-if="previewTab === 'visual'"
+            :mode="activeTab"
+            :source-schema="studio.activeSchema"
+            :source-name="stgSourceName"
+            :selected-tables="selectedSourceTables"
+            :normalize-snake="normalizeSnake"
+            :add-pk-tests="addPkTests"
+            :dim-name="dimName"
+            :dim-staging="dimStaging"
+            :dim-bk="dimBk"
+            :dim-attrs="dimAttrs"
+            :dim-join-model="dimJoinModel"
+            :dim-join-left="dimJoinLeft"
+            :dim-join-right="dimJoinRight"
+            :dim-join-attrs="dimJoinAttrs"
+            :fct-name="fctName"
+            :fct-staging="fctStaging"
+            :fct-grain="fctGrain"
+            :fct-measures="fctMeasures"
+            :fct-join-model="fctJoinModel"
+            :fct-join-left="fctJoinLeft"
+            :fct-join-right="fctJoinRight"
+            :fct-event-date="fctEventDate"
+            :fct-lookups="fctLookups"
+          />
+
+          <template v-else>
+            <pre v-if="previewSql" class="sql-box">{{ previewSql }}</pre>
+            <p v-else class="muted">Bấm "Xem trước SQL", "Lưu" hoặc chọn 1 mô hình bên dưới để xem mã SQL chuẩn dbt.</p>
+          </template>
         </div>
 
         <div class="card">
-          <h2 class="card-title">Mô hình đã tạo ({{ studio.models.length }})</h2>
+          <h2 class="card-title">Mô hình đã tạo theo từng tầng ({{ studio.models.length }})</h2>
           <div v-if="studio.models.length === 0" class="muted">Chưa có tệp mô hình nào trong dự án.</div>
-          <ul v-else class="model-list">
-            <li v-for="m in studio.models" :key="m.path" class="model-row">
-              <button type="button" class="model-link" @click="inspectExistingModel(m)">
-                <span class="badge" :class="m.kind === 'fact' ? 'badge-warning' : m.kind === 'dimension' ? 'badge-success' : 'badge-accent'">
-                  {{ m.kind }}
-                </span>
-                <strong>{{ m.name }}</strong>
-                <span class="muted">{{ m.lines }} dòng</span>
-              </button>
-              <button type="button" class="btn btn-sm btn-danger" @click="deleteExistingModel(m)">Xóa</button>
-            </li>
-          </ul>
+          <div v-else class="grouped-models">
+            <div
+              v-for="grp in [
+                { key: 'staging', title: 'A. Staging (Làm sạch)', cls: 'badge-accent', items: stagingModels },
+                { key: 'dimension', title: 'B. Dimension (Danh mục)', cls: 'badge-success', items: dimModels },
+                { key: 'fact', title: 'C. Fact (Giao dịch)', cls: 'badge-warning', items: factModels },
+              ]"
+              :key="grp.key"
+              class="model-group"
+            >
+              <div class="group-label">
+                <span>{{ grp.title }}</span>
+                <span class="badge" :class="grp.cls">{{ grp.items.length }}</span>
+              </div>
+              <ul v-if="grp.items.length > 0" class="model-list">
+                <li v-for="m in grp.items" :key="m.path" class="model-row">
+                  <button type="button" class="model-link" @click="inspectExistingModel(m)">
+                    <strong>{{ m.name }}</strong>
+                    <span class="muted">{{ m.lines }} dòng</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-danger" @click="deleteExistingModel(m)">Xóa</button>
+                </li>
+              </ul>
+              <p v-else class="muted" style="font-size: 12px">Chưa có bảng</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -761,29 +849,116 @@ onMounted(async () => {
   flex-wrap: wrap;
   margin-bottom: 16px;
 }
-.sub-tabs {
-  display: flex;
+.pipeline-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 8px;
-  flex-wrap: wrap;
+  align-items: center;
   margin-bottom: 16px;
 }
-.tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 14px;
-  border-radius: var(--radius-sm);
+.flow-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 13px;
+  border-radius: var(--radius);
   border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
   background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+.flow-card:hover {
+  background: var(--surface-2);
+}
+.flow-card.flow-source {
+  border-left-color: #64748b;
+}
+.flow-card.flow-staging {
+  border-left-color: #2563eb;
+}
+.flow-card.flow-dim {
+  border-left-color: #16a34a;
+}
+.flow-card.flow-fact {
+  border-left-color: #d97706;
+}
+.flow-card.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.flow-step {
+  font-size: 12px;
+  font-weight: 700;
   color: var(--text-muted);
-  font-size: 13.5px;
+}
+.flow-card.active .flow-step {
+  color: var(--accent);
+}
+.flow-card strong {
+  font-size: 15px;
+}
+.flow-arrow {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.preview-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  gap: 4px;
+}
+.ptab {
+  padding: 5px 11px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
 }
-.tab-btn.active {
-  background: var(--accent-soft);
+.ptab.active {
+  background: var(--surface);
   color: var(--accent);
-  border-color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.grouped-models {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+@media (max-width: 960px) {
+  .pipeline-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .flow-arrow {
+    display: none;
+  }
 }
 .workspace-grid {
   display: grid;
