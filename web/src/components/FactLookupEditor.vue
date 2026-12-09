@@ -18,6 +18,11 @@ function colsForSource(fkSource: string): string[] {
   if (fkSource === 'sec' && props.secJoins[0]?.model) {
     return props.stagingModels.find((m) => m.name === props.secJoins[0]?.model)?.columns || []
   }
+  const aliasMatch = /^(?:j|sec)(\d+)$/.exec(fkSource)
+  if (aliasMatch) {
+    const target = props.secJoins[Number(aliasMatch[1]) - 1]?.model
+    if (target) return props.stagingModels.find((m) => m.name === target)?.columns || []
+  }
   return props.stagingModels.find((m) => m.name === fkSource)?.columns || props.baseCols
 }
 
@@ -30,11 +35,30 @@ function updateRow(idx: number, patch: Partial<DimLookup>) {
   emit('update:lookups', next)
 }
 
+function onSourceChange(idx: number, newSource: string) {
+  const cur = props.lookups[idx]
+  if (!cur) return
+  const cols = colsForSource(newSource)
+  const nextFk = cols.includes(cur.fact_fk)
+    ? cur.fact_fk
+    : (cols.includes(cur.dim_key) ? cur.dim_key : (cols[0] || ''))
+  const nextConst = cur.constant_col && cols.includes(cur.constant_col) ? cur.constant_col : ''
+  updateRow(idx, {
+    fk_source: newSource,
+    fact_fk: nextFk,
+    constant_col: nextConst,
+    constant_value: nextConst ? cur.constant_value : '',
+  })
+}
+
 function onDimChange(idx: number, dimName: string) {
+  const cur = props.lookups[idx]
   const cols = colsForDim(dimName)
   const sk = cols.find((c) => c.endsWith('_sk')) || `${dimName.replace(/^dim_/, '')}_sk`
   const bk = cols.find((c) => c !== sk) || ''
-  updateRow(idx, { dim_model: dimName, dim_sk: sk, dim_key: bk })
+  const srcCols = colsForSource(cur?.fk_source || 'base')
+  const matchedFk = srcCols.includes(bk) ? bk : (cur?.fact_fk || srcCols[0] || '')
+  updateRow(idx, { dim_model: dimName, dim_sk: sk, dim_key: bk, fact_fk: matchedFk })
 }
 
 function removeRow(idx: number) {
@@ -79,11 +103,11 @@ function removeRow(idx: number) {
             :id="`lk-src-${idx}`"
             :value="lk.fk_source || 'base'"
             :name="`lk_src_${idx}`"
-            @change="updateRow(idx, { fk_source: ($event.target as HTMLSelectElement).value })"
+            @change="onSourceChange(idx, ($event.target as HTMLSelectElement).value)"
           >
             <option value="base">Bảng chính</option>
-            <option v-for="(sj, si) in secJoins.filter((x) => x.model)" :key="`${sj.model}-${si}`" :value="si === 0 ? 'sec' : sj.model">
-              Bảng phụ: {{ sj.model }}
+            <option v-for="(sj, si) in secJoins.filter((x) => x.model)" :key="`${sj.model}-${si}`" :value="si === 0 ? 'sec' : `sec${si + 1}`">
+              Bảng phụ #{{ si + 1 }}: {{ sj.model }}
             </option>
           </select>
         </div>

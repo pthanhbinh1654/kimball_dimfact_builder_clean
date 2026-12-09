@@ -80,9 +80,13 @@ def build_fact_sql(
         left_src_in = str(sj.get("left_source") or "base").strip()
         left_alias = sec_alias_map.get(left_src_in, "base")
         if left_src_in in ("sec", "base") or (left_src_in.startswith("sec") and left_src_in[3:].isdigit()):
-            left_alias = left_src_in
-        sec_alias_map[s_model] = alias
+            left_alias = left_src_in if left_src_in in sec_alias_map else "base"
+        elif left_src_in.startswith("j") and left_src_in[1:].isdigit():
+            left_alias = sec_alias_map.get(left_src_in, "base")
+        if s_model not in sec_alias_map:
+            sec_alias_map[s_model] = alias
         sec_alias_map[alias] = alias
+        sec_alias_map[f"j{idx}"] = alias
         cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{s_model}') }}}}\n)")
 
         on_parts = [f"{left_alias}.{quote_ident(s_left, db_type)} = {alias}.{quote_ident(s_right, db_type)}"]

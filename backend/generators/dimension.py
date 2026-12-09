@@ -94,7 +94,8 @@ def build_dimension_sql(
         left_src_in = str(j.get("left_source") or "base").strip()
         left_alias = alias_by_model.get(left_src_in, "base")
         if left_src_in.startswith("j") and left_src_in[1:].isdigit():
-            left_alias = left_src_in
+            ref_idx = int(left_src_in[1:])
+            left_alias = left_src_in if 1 <= ref_idx < idx else "base"
 
         cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{j_model}') }}}}\n)")
         if j_model not in alias_by_model:

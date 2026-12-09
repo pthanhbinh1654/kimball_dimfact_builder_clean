@@ -29,6 +29,15 @@ defineProps<{
   fctCoalesceUnknown?: boolean
   fctIsFactless?: boolean
 }>()
+
+function leftTag(j: JoinSpec, joins: JoinSpec[] | undefined): string {
+  const src = (j.left_source || 'base').trim()
+  if (!src || src === 'base') return 'Chính'
+  const m = /^j(\d+)$/.exec(src)
+  if (m) return `#${m[1]}`
+  const idx = (joins || []).findIndex((x) => x.model === src)
+  return idx >= 0 ? `#${idx + 1}` : 'Chính'
+}
 </script>
 
 <template>
@@ -76,8 +85,9 @@ defineProps<{
           </div>
           <template v-for="(j, ji) in (dimJoins || []).filter((x) => x.model)" :key="ji">
             <div class="bp-join-badge">
-              LEFT JOIN
+              LEFT JOIN ({{ leftTag(j, dimJoins) }} → #{{ ji + 1 }})
               <code>{{ j.left_col }} = {{ j.right_col }}</code>
+              <code v-for="(ep, ei) in (j.extra_on || [])" :key="ei">AND {{ ep.left_col }} = {{ ep.right_col }}</code>
               <code v-if="j.constant_col && j.constant_value">{{ j.constant_col }}='{{ j.constant_value }}'</code>
             </div>
             <div class="bp-node stg">
@@ -118,8 +128,9 @@ defineProps<{
           </div>
           <template v-for="(j, ji) in (fctJoins || []).filter((x) => x.model)" :key="ji">
             <div class="bp-join-badge">
-              LEFT JOIN
+              LEFT JOIN ({{ leftTag(j, fctJoins) }} → #{{ ji + 1 }})
               <code>{{ j.left_col }} = {{ j.right_col }}</code>
+              <code v-for="(ep, ei) in (j.extra_on || [])" :key="ei">AND {{ ep.left_col }} = {{ ep.right_col }}</code>
               <code v-if="j.constant_col && j.constant_value">{{ j.constant_col }}='{{ j.constant_value }}'</code>
             </div>
             <div class="bp-node stg">
