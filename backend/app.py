@@ -9,7 +9,7 @@ from flask import Flask, jsonify, send_from_directory
 from flask_cors import CORS
 
 from backend.config import PROJECT_ROOT
-from backend.routers import lineage, models, runs, sources
+from backend.routers import lineage, models, runs, sources, union_models
 from backend.services.dbt_runner import find_dbt_executable
 
 WEB_DIST_DIR = PROJECT_ROOT / "web" / "dist"
@@ -30,6 +30,7 @@ def create_app() -> Flask:
 
     app.register_blueprint(sources.bp)
     app.register_blueprint(models.bp)
+    app.register_blueprint(union_models.bp)
     app.register_blueprint(runs.bp)
     app.register_blueprint(lineage.bp)
 

@@ -14,6 +14,7 @@ import HelpTip from '@/components/HelpTip.vue'
 import ModelBlueprint from '@/components/ModelBlueprint.vue'
 import MultiJoinEditor from '@/components/MultiJoinEditor.vue'
 import StagingOverrides from '@/components/StagingOverrides.vue'
+import UnionFactBuilder from '@/components/UnionFactBuilder.vue'
 import { useStudioStore } from '@/stores/studio'
 
 const router = useRouter()
@@ -50,8 +51,12 @@ const showDimCombo = ref(false)
 const dimAttrs = ref<string[]>([])
 const dimJoins = ref<JoinSpec[]>([])
 const dimUnknownRow = ref(true)
+const dimScd2 = ref(false)
+const dimScdStrategy = ref<'timestamp' | 'check'>('timestamp')
+const dimScdUpdatedAt = ref('')
 
 // --- Tab C: Fact ---
+const fctMode = ref<'standard' | 'union'>('standard')
 const fctStaging = ref('')
 const fctName = ref('')
 const fctGrain = ref('')
@@ -64,6 +69,8 @@ const fctEventDateSource = ref<'base' | 'sec'>('base')
 const fctLookups = ref<DimLookup[]>([])
 const fctCoalesceUnknown = ref(true)
 const fctIsFactless = ref(false)
+const fctIncremental = ref(false)
+const fctIncrCol = ref('')
 const fctWhere = ref('')
 
 const dimAllBks = computed(() => [dimBk.value, ...dimExtraBks.value].filter(Boolean))
@@ -108,6 +115,11 @@ watch(dimStaging, (name) => {
   showDimCombo.value = false
   dimJoins.value = []
   dimAttrs.value = m.columns.filter((c) => c !== pk)
+  dimScd2.value = false
+  dimScdUpdatedAt.value =
+    m.columns.find((c) => /(updated|modified|loaded)_at$/i.test(c)) ||
+    m.columns.find((c) => c.endsWith('_at')) ||
+    ''
 })
 
 watch(dimBk, (bk) => {
@@ -156,6 +168,11 @@ watch(fctStaging, async (name) => {
   fctEventDate.value = dt
   fctEventDateSource.value = 'base'
   fctIsFactless.value = fctMeasures.value.length === 0
+  fctIncremental.value = false
+  fctIncrCol.value =
+    m.columns.find((c) => /(updated|modified|loaded)_at$/i.test(c)) ||
+    m.columns.find((c) => c.endsWith('_at') || c.endsWith('_ts')) ||
+    ''
   await refreshSuggestedJoins()
 })
 
@@ -244,6 +261,9 @@ function dimPayload() {
     attributes: dimAttrs.value.filter((c) => !dimAllBks.value.includes(c)),
     joins: dimJoins.value.filter((j) => j.model && j.left_col && j.right_col),
     include_unknown_row: dimUnknownRow.value,
+    scd_type: dimScd2.value ? 2 : 1,
+    scd_strategy: dimScdStrategy.value,
+    scd_updated_at: dimScdUpdatedAt.value,
   }
 }
 
@@ -328,6 +348,30 @@ function factPayload() {
     coalesce_unknown_sk: fctCoalesceUnknown.value,
     is_factless: fctIsFactless.value,
     where_clause: fctWhere.value,
+    materialized: fctIncremental.value ? 'incremental' : 'table',
+    incremental_column: fctIncremental.value ? fctIncrCol.value : '',
+  }
+}
+
+async function handleUnionFactAction(save: boolean, payload: Record<string, unknown>) {
+  errorMsg.value = ''
+  successMsg.value = ''
+  busy.value = true
+  try {
+    const { data } = save ? await modelsApi.saveUnionFact(payload) : await modelsApi.previewUnionFact(payload)
+    previewTitle.value = data.model_name
+    previewSql.value = data.sql
+    editingSql.value = false
+    if (!save) previewTab.value = 'sql'
+    if (save) {
+      previewTarget.value = { layer: 'marts', name: data.model_name }
+      await studio.refreshModels()
+      successMsg.value = `Đã lưu Fact hợp nhất UNION ALL '${data.model_name}'.`
+    }
+  } catch (err) {
+    errorMsg.value = extractApiError(err)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -659,7 +703,29 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Nối nhiều bảng phụ (Snowflake / Tự nối) &amp; Unknown (-1)</summary>
+              <summary>Nâng cao: SCD Type 2 (lưu lịch sử), nối nhiều bảng phụ &amp; Unknown (-1)</summary>
+              <div class="scd-box">
+                <label for="dim-opt-scd2" class="toggle-line">
+                  <input id="dim-opt-scd2" v-model="dimScd2" name="dim_scd2" type="checkbox" />
+                  <span><strong>Lưu lịch sử thay đổi (SCD Type 2)</strong> bằng <code>dbt snapshot</code> chuẩn ngành</span>
+                </label>
+                <div v-if="dimScd2" class="grid-2" style="margin-top: 8px">
+                  <div class="field">
+                    <label for="dim-scd-strat">Chiến lược phát hiện đổi</label>
+                    <select id="dim-scd-strat" v-model="dimScdStrategy" name="dim_scd_strategy">
+                      <option value="timestamp">Theo cột ngày cập nhật (Khuyên dùng)</option>
+                      <option value="check">So sánh thay đổi các cột</option>
+                    </select>
+                  </div>
+                  <div v-if="dimScdStrategy === 'timestamp'" class="field">
+                    <label for="dim-scd-upd">Cột ngày cập nhật (updated_at)</label>
+                    <select id="dim-scd-upd" v-model="dimScdUpdatedAt" name="dim_scd_updated_at">
+                      <option value="">-- Chọn cột --</option>
+                      <option v-for="c in dimBaseCols" :key="c" :value="c">{{ c }}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
               <MultiJoinEditor
                 v-model:joins="dimJoins"
                 :base-model="dimStaging"
@@ -687,17 +753,50 @@ onMounted(async () => {
 
         <!-- TAB C: FACT -->
         <template v-else>
-          <h2 class="card-title">
-            Tạo bảng Giao dịch / Chỉ số (Fact)
-            <HelpTip
-              text="Fact lưu các sự kiện và con số đo lường (doanh thu, số lượng), nối sang các bảng Dimension qua khóa kỹ thuật."
-              example="VD: fct_order_items nối sang dim_products và dim_customers"
-            />
-          </h2>
+          <div class="dim-head" style="margin-bottom: 10px">
+            <h2 class="card-title" style="margin-bottom: 0">
+              Tạo bảng Giao dịch / Chỉ số (Fact)
+              <HelpTip
+                text="Fact lưu các sự kiện và con số đo lường (doanh thu, số lượng), nối sang các bảng Dimension qua khóa kỹ thuật."
+                example="VD: fct_order_items nối sang dim_products và dim_customers"
+              />
+            </h2>
+            <div v-if="stagingModels.length >= 2" class="preview-tabs" role="tablist" aria-label="Chế độ tạo Fact">
+              <button
+                type="button"
+                role="tab"
+                class="ptab"
+                :aria-selected="fctMode === 'standard'"
+                :class="{ active: fctMode === 'standard' }"
+                @click="fctMode = 'standard'"
+              >
+                1 nguồn chính
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="ptab"
+                :aria-selected="fctMode === 'union'"
+                :class="{ active: fctMode === 'union' }"
+                @click="fctMode = 'union'"
+              >
+                Gộp nhiều nguồn (UNION ALL)
+              </button>
+            </div>
+          </div>
 
           <p v-if="stagingModels.length === 0" class="alert alert-info">
             Hãy tạo bảng Staging ở Tab A trước để làm đầu vào cho Fact.
           </p>
+
+          <UnionFactBuilder
+            v-else-if="fctMode === 'union'"
+            :staging-models="stagingModels"
+            :dim-models="dimModels"
+            :busy="busy"
+            @preview="(p) => handleUnionFactAction(false, p)"
+            @save="(p) => handleUnionFactAction(true, p)"
+          />
 
           <div v-else>
             <div class="field">
@@ -795,7 +894,20 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Nối nhiều Staging phụ, Orphan (-1), Ngày sự kiện &amp; WHERE</summary>
+              <summary>Nâng cao: Nạp tăng dần (Incremental), nối Staging phụ, Orphan (-1) &amp; WHERE</summary>
+              <div class="scd-box">
+                <label for="fct-opt-incr" class="toggle-line">
+                  <input id="fct-opt-incr" v-model="fctIncremental" name="fct_incremental" type="checkbox" />
+                  <span><strong>Nạp tăng dần an toàn (Incremental)</strong> theo <code>updated_at</code> (chống lọt giao dịch đến trễ)</span>
+                </label>
+                <div v-if="fctIncremental" class="field" style="margin-top: 8px">
+                  <label for="fct-incr-col">Cột mốc tăng dần (chọn updated_at / _loaded_at — KHÔNG chọn event_date)</label>
+                  <select id="fct-incr-col" v-model="fctIncrCol" name="fct_incr_col">
+                    <option value="">-- Chọn cột watermark --</option>
+                    <option v-for="c in fctBaseCols" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                </div>
+              </div>
               <label for="fct-opt-orphan" class="toggle-line" style="margin-bottom: 10px">
                 <input id="fct-opt-orphan" v-model="fctCoalesceUnknown" name="fct_coalesce_unknown" type="checkbox" />
                 <span>Bảo toàn dòng thiếu khóa Dimension (<code>COALESCE(sk, '-1')</code>, không làm rơi giao dịch)</span>
@@ -898,6 +1010,7 @@ onMounted(async () => {
             :dim-attrs="dimAttrs"
             :dim-joins="dimJoins"
             :dim-unknown-row="dimUnknownRow"
+            :dim-scd2="dimScd2"
             :fct-name="fctName"
             :fct-staging="fctStaging"
             :fct-grains="fctAllGrains"
@@ -907,6 +1020,8 @@ onMounted(async () => {
             :fct-lookups="fctLookups"
             :fct-coalesce-unknown="fctCoalesceUnknown"
             :fct-is-factless="fctIsFactless"
+            :fct-incremental="fctIncremental"
+            :fct-incr-col="fctIncrCol"
           />
 
           <template v-else>
@@ -1285,6 +1400,13 @@ onMounted(async () => {
   flex-direction: column;
   gap: 6px;
   font-size: 12px;
+}
+.scd-box {
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
 }
 @media (max-width: 960px) {
   .workspace-grid {

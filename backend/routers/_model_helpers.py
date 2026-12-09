@@ -57,7 +57,71 @@ def build_dim_kwargs(data: dict[str, Any], db_type: str, dw_schema: str) -> dict
         "join_attributes": list(data.get("join_attributes") or []),
         "joins": list(data.get("joins") or []),
         "include_unknown_row": bool(data.get("include_unknown_row", False)),
+        "scd_type": int(data.get("scd_type") or 1),
+        "scd_strategy": str(data.get("scd_strategy") or "timestamp"),
+        "scd_updated_at": str(data.get("scd_updated_at") or ""),
+        "scd_check_cols": list(data.get("scd_check_cols") or []),
     }
+
+
+def resolve_staging_rules(
+    item: Any,
+    meta: dict[str, Any],
+    cols: list[Any],
+    auto_dedup: bool,
+    detect_soft_delete: bool,
+) -> tuple[list[str], list[str], str | list[str], str]:
+    """Resolve PK columns, dedup keys/order (incl. 2-col CDC), and soft-delete column for a table."""
+    is_dict = isinstance(item, dict)
+    pk_raw_list: list[str] = []
+    if is_dict and item.get("pk_columns"):
+        pk_raw_list = [str(x) for x in item["pk_columns"] if str(x).strip()]
+    elif is_dict and item.get("pk_column"):
+        pk_raw_list = [str(item["pk_column"])]
+    elif meta.get("primary_keys"):
+        pk_raw_list = list(meta["primary_keys"])
+    elif meta.get("suggested_pks"):
+        pk_raw_list = list(meta["suggested_pks"])
+    elif meta.get("suggested_pk"):
+        pk_raw_list = [str(meta["suggested_pk"])]
+
+    dedup_keys: list[str] = []
+    dedup_order: str | list[str] = ""
+    col_low = {c["name"].lower(): c["name"] for c in cols if isinstance(c, dict) and c.get("name")}
+    cdc_ord = (
+        [col_low["_ab_cdc_log_file"], col_low["_ab_cdc_log_pos"]]
+        if ("_ab_cdc_log_file" in col_low and "_ab_cdc_log_pos" in col_low)
+        else ""
+    )
+    if is_dict and item.get("dedup_keys"):
+        dedup_keys = [str(x) for x in item["dedup_keys"] if str(x).strip()]
+        dedup_order = item.get("dedup_order_by") or cdc_ord or str(meta.get("suggested_date") or "")
+    elif auto_dedup and pk_raw_list:
+        dedup_keys = list(pk_raw_list)
+        dedup_order = cdc_ord or str(meta.get("suggested_date") or "")
+
+    sd_col = ""
+    if is_dict and item.get("soft_delete_column"):
+        sd_col = str(item["soft_delete_column"])
+    elif detect_soft_delete and meta.get("suggested_soft_delete"):
+        sd_col = str(meta["suggested_soft_delete"])
+    return pk_raw_list, dedup_keys, dedup_order, sd_col
+
+
+def enrich_scd2_lookups(project_dir: Path, lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Auto-flag Dimension lookups targeting SCD Type 2 dimensions to prevent Wave-2 fan-out."""
+    out: list[dict[str, Any]] = []
+    for lk in lookups or []:
+        if not isinstance(lk, dict):
+            continue
+        item = dict(lk)
+        dmodel = str(item.get("dim_model") or "")
+        if dmodel and "scd2_current_only" not in item:
+            bare = dmodel[4:] if dmodel.startswith("dim_") else dmodel
+            if (project_dir / "snapshots" / f"snap_{bare}.sql").exists():
+                item["scd2_current_only"] = True
+        out.append(item)
+    return out
 
 
 def build_fact_kwargs(data: dict[str, Any], db_type: str, dw_schema: str) -> dict[str, Any]:
@@ -81,6 +145,8 @@ def build_fact_kwargs(data: dict[str, Any], db_type: str, dw_schema: str) -> dic
         "coalesce_unknown_sk": bool(data.get("coalesce_unknown_sk", True)),
         "is_factless": bool(data.get("is_factless", False)),
         "where_clause": str(data.get("where_clause") or ""),
+        "materialized": str(data.get("materialized") or "table"),
+        "incremental_column": str(data.get("incremental_column") or ""),
     }
 
 

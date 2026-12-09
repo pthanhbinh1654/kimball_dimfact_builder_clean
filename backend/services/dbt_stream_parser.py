@@ -14,10 +14,10 @@ from typing import Any
 # 14:01:04  3 of 9 FAIL 2 unique_dim_customers_customers_sk ... [FAIL 2 in 0.09s]
 
 _START_MODEL_RE = re.compile(
-    r"\bSTART\s+sql\s+(?:view|table|incremental)\s+model\s+(?:[\w\"`]+\.)?([\w]+)\b"
+    r"\bSTART\s+(?:sql\s+(?:view|table|incremental)\s+model|snapshot)\s+(?:[\w\"`]+\.)?([\w]+)\b"
 )
 _DONE_MODEL_RE = re.compile(
-    r"\b(OK\s+created|ERROR\s+creating)\s+sql\s+(?:view|table|incremental)\s+model\s+(?:[\w\"`]+\.)?([\w]+)\b.*?in\s+([0-9.]+)s"
+    r"\b(OK\s+(?:created|snapshotted)|ERROR\s+(?:creating|snapshotting))\s+(?:sql\s+(?:view|table|incremental)\s+model|snapshot)\s+(?:[\w\"`]+\.)?([\w]+)\b.*?in\s+([0-9.]+)s"
 )
 _START_TEST_RE = re.compile(r"\bSTART\s+test\s+([\w]+)\b")
 _DONE_TEST_RE = re.compile(

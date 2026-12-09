@@ -15,6 +15,16 @@ from sqlalchemy.engine import Engine
 
 from backend.adapters.dialects import quote_ident
 from backend.security import validate_identifier
+from backend.services._dag_advanced import (
+    execute_data_test,
+    load_snapshot_models,
+    load_yaml_tests,
+    materialize_incremental,
+    materialize_snapshot,
+    parse_config_extended,
+    prepare_incremental_sql,
+    table_exists,
+)
 from backend.services.sql_analyzer import extract_model_dependencies
 
 _CONFIG_KV_RE = re.compile(r"(\w+)\s*=\s*['\"]([^'\"]+)['\"]")
@@ -78,8 +88,23 @@ def run_dag_build(
             on_event({"kind": "model", "event": "start", "name": model_name})
         t0 = time.perf_counter()
         try:
-            compiled = _compile_model_sql(m["sql"], db_type, source_map, ref_schemas)
-            _materialize(engine, db_type, m["schema"], model_name, m["materialized"], compiled)
+            if m["materialized"] == "snapshot":
+                compiled = _compile_model_sql(m["sql"], db_type, source_map, ref_schemas)
+                materialize_snapshot(
+                    engine=engine, db_type=db_type, schema=m["schema"],
+                    name=model_name, select_sql=compiled, snap_cfg=m.get("snap_cfg") or {},
+                )
+            elif m["materialized"] == "incremental" and table_exists(engine, m["schema"], model_name):
+                raw_inc = prepare_incremental_sql(m["sql"], db_type, m["schema"], model_name, is_incr=True)
+                compiled = _compile_model_sql(raw_inc, db_type, source_map, ref_schemas)
+                materialize_incremental(
+                    engine=engine, db_type=db_type, schema=m["schema"],
+                    name=model_name, select_sql=compiled, unique_keys=m.get("unique_keys") or [],
+                )
+            else:
+                raw_sql = prepare_incremental_sql(m["sql"], db_type, m["schema"], model_name, is_incr=False)
+                compiled = _compile_model_sql(raw_sql, db_type, source_map, ref_schemas)
+                _materialize(engine, db_type, m["schema"], model_name, m["materialized"], compiled)
             row_count = _count_rows(engine, db_type, m["schema"], model_name)
             dur = round(time.perf_counter() - t0, 2)
             rec = {"name": model_name, "layer": m["layer"], "schema": m["schema"], "materialized": m["materialized"],
@@ -100,11 +125,11 @@ def run_dag_build(
 
     if not failed:
         executed_set = set(ordered)
-        for t in _load_yaml_tests(project_dir):
+        for t in load_yaml_tests(project_dir):
             if t["model"] not in executed_set or t["model"] not in ref_schemas:
                 continue
             t0 = time.perf_counter()
-            failures, err = _execute_data_test(
+            failures, err = execute_data_test(
                 engine, db_type, ref_schemas[t["model"]], t["model"], t["columns"], t["test"]
             )
             dur = round(time.perf_counter() - t0, 2)
@@ -148,26 +173,25 @@ def _load_models(project_dir: Path, stg_schema: str, dw_schema: str) -> dict[str
             continue
         for sql_file in sorted(folder.glob("*.sql")):
             raw = sql_file.read_text(encoding="utf-8")
-            cfg = _parse_config(raw)
+            cfg = parse_config_extended(raw)
             _, refs = extract_model_dependencies(raw)
             default_schema = stg_schema if layer == "staging" else dw_schema
             default_mat = "view" if layer == "staging" else "table"
+            mat_raw = str(cfg.get("materialized") or default_mat)
+            mat = mat_raw if mat_raw in ("view", "table", "incremental") else default_mat
+            uk_raw = cfg.get("unique_key")
+            uks = uk_raw if isinstance(uk_raw, list) else ([str(uk_raw)] if uk_raw else [])
             models[sql_file.stem] = {
                 "name": sql_file.stem,
                 "layer": layer,
                 "sql": raw,
                 "refs": refs,
-                "schema": validate_identifier(cfg.get("schema", default_schema), "schema"),
-                "materialized": "table" if cfg.get("materialized", default_mat) == "table" else "view",
+                "schema": validate_identifier(str(cfg.get("schema") or default_schema), "schema"),
+                "materialized": mat,
+                "unique_keys": uks,
             }
+    models.update(load_snapshot_models(project_dir, dw_schema))
     return models
-
-
-def _parse_config(sql: str) -> dict[str, str]:
-    m = _CONFIG_BLOCK_RE.search(sql)
-    if not m:
-        return {}
-    return {k: v for k, v in _CONFIG_KV_RE.findall(m.group(1))}
 
 
 def _topological_sort(models: dict[str, dict[str, Any]], select_models: list[str] | None) -> list[str]:
@@ -280,57 +304,3 @@ def _count_rows(engine: Engine, db_type: str, schema: str, name: str) -> int:
     with engine.connect() as conn:
         val = conn.execute(text(f"SELECT COUNT(*) FROM {fqn}")).scalar()
         return int(val or 0)
-
-
-def _load_yaml_tests(project_dir: Path) -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = []
-    for yml_path in (
-        project_dir / "models" / "staging" / "_stg.yml",
-        project_dir / "models" / "marts" / "_marts.yml",
-    ):
-        if not yml_path.exists():
-            continue
-        doc = yaml.safe_load(yml_path.read_text(encoding="utf-8")) or {}
-        for m in doc.get("models", []) or []:
-            mname = str(m.get("name") or "")
-            for mt in (m.get("data_tests") or m.get("tests") or []):
-                if isinstance(mt, dict) and "dbt_utils.unique_combination_of_columns" in mt:
-                    cfg = mt["dbt_utils.unique_combination_of_columns"] or {}
-                    args = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else cfg
-                    cols = [str(x) for x in (args.get("combination_of_columns") or []) if x]
-                    if len(cols) >= 2:
-                        found.append({"model": mname, "columns": cols, "test": "unique_combo"})
-            for c in m.get("columns", []) or []:
-                cname = str(c.get("name") or "")
-                for t in (c.get("data_tests") or c.get("tests") or []):
-                    if isinstance(t, str) and t in ("not_null", "unique"):
-                        found.append({"model": mname, "columns": [cname], "test": t})
-    return found
-
-
-def _execute_data_test(
-    engine: Engine,
-    db_type: str,
-    schema: str,
-    model: str,
-    columns: list[str],
-    test_type: str,
-) -> tuple[int, str | None]:
-    fqn = f"{quote_ident(schema, db_type)}.{quote_ident(model, db_type)}"
-    q_cols = [quote_ident(c, db_type) for c in columns]
-    try:
-        with engine.connect() as conn:
-            if test_type == "not_null":
-                sql = f"SELECT COUNT(*) FROM {fqn} WHERE {q_cols[0]} IS NULL"
-            elif test_type == "unique_combo":
-                csv = ", ".join(q_cols)
-                sql = f"SELECT COUNT(*) FROM (SELECT {csv} FROM {fqn} GROUP BY {csv} HAVING COUNT(*) > 1) dup"
-            else:
-                sql = (
-                    f"SELECT COUNT(*) FROM ("
-                    f"SELECT {q_cols[0]} FROM {fqn} WHERE {q_cols[0]} IS NOT NULL "
-                    f"GROUP BY {q_cols[0]} HAVING COUNT(*) > 1) dup"
-                )
-            return int(conn.execute(text(sql)).scalar() or 0), None
-    except Exception as exc:
-        return 1, str(exc)

@@ -13,6 +13,8 @@ import yaml
 from backend.adapters.dialects import get_dialect
 
 _CONFIG_RE = re.compile(r"\{\{-?\s*config\s*\(.*?\)\s*-?\}\}", re.DOTALL)
+_SNAPSHOT_TAG_RE = re.compile(r"\{%-?\s*(?:snapshot\s+\w+|endsnapshot)\s*-?%\}", re.DOTALL)
+_INCR_BLOCK_RE = re.compile(r"\{%-?\s*if\s+is_incremental\(\)\s*-?%\}.*?\{%-?\s*endif\s*-?%\}", re.DOTALL)
 _SOURCE_RE = re.compile(r"\{\{\s*source\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}")
 _REF_RE = re.compile(r"\{\{\s*ref\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}")
 _SK_RE = re.compile(r"\{\{\s*dbt_utils\.generate_surrogate_key\(\s*\[(.*?)\]\s*\)\s*\}\}", re.DOTALL)
@@ -22,6 +24,8 @@ _COMMENT_BLOCK_RE = re.compile(r"\{#.*?#\}", re.DOTALL)
 def prepare_sql_for_ast(sql: str) -> str:
     """Replace dbt Jinja expressions with valid SQL placeholders so SQLGlot can parse the AST."""
     cleaned = _COMMENT_BLOCK_RE.sub("", sql)
+    cleaned = _SNAPSHOT_TAG_RE.sub("", cleaned)
+    cleaned = _INCR_BLOCK_RE.sub("", cleaned)
     cleaned = _CONFIG_RE.sub("", cleaned)
     cleaned = _SOURCE_RE.sub(r"\1.\2", cleaned)
     cleaned = _REF_RE.sub(r"__ref__.\1", cleaned)
@@ -131,9 +135,13 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
         except Exception:
             pass
 
-    # 2. Scan all SQL models
-    for layer in ("staging", "marts"):
-        layer_dir = models_dir / layer
+    # 2. Scan all SQL models and SCD2 snapshots
+    scan_dirs: list[tuple[str, Path]] = [
+        ("staging", models_dir / "staging"),
+        ("snapshot", project_dir / "snapshots"),
+        ("marts", models_dir / "marts"),
+    ]
+    for layer, layer_dir in scan_dirs:
         if not layer_dir.exists():
             continue
         for sql_file in sorted(layer_dir.glob("*.sql")):
@@ -142,13 +150,14 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
             sources, refs = extract_model_dependencies(sql_text)
             check = validate_sql(sql_text, db_type)
             model_kind = _infer_mart_kind(model_name) if layer == "marts" else "staging"
+            rel_path = f"snapshots/{sql_file.name}" if layer == "snapshot" else f"models/{layer}/{sql_file.name}"
             nid = f"model:{model_name}"
             nodes[nid] = {
                 "id": nid,
                 "name": model_name,
                 "label": model_name,
                 "layer": model_kind,
-                "path": f"models/{layer}/{sql_file.name}",
+                "path": rel_path,
                 "columns": check["output_columns"],
                 "sql_valid": check["valid"],
             }

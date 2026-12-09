@@ -18,6 +18,7 @@ defineProps<{
   dimAttrs?: string[]
   dimJoins?: JoinSpec[]
   dimUnknownRow?: boolean
+  dimScd2?: boolean
   // Fact visual props
   fctName?: string
   fctStaging?: string
@@ -28,6 +29,8 @@ defineProps<{
   fctLookups?: DimLookup[]
   fctCoalesceUnknown?: boolean
   fctIsFactless?: boolean
+  fctIncremental?: boolean
+  fctIncrCol?: string
 }>()
 
 function leftTag(j: JoinSpec, joins: JoinSpec[] | undefined): string {
@@ -102,13 +105,14 @@ function leftTag(j: JoinSpec, joins: JoinSpec[] | undefined): string {
         <div class="bp-output dim">
           <div class="bp-out-head">
             <strong>{{ dimName || 'dim_entity' }}</strong>
-            <span class="badge badge-success">Dimension</span>
+            <span class="badge badge-success">{{ dimScd2 ? 'Dimension · SCD Type 2' : 'Dimension' }}</span>
           </div>
           <div class="bp-cols">
             <span class="col-tag sk">🔑 {{ (dimName || 'dim_entity').replace(/^dim_/, '') }}_sk</span>
             <span v-if="dimBks?.length" class="col-tag key">📌 {{ dimBks.join(' + ') }}</span>
             <span v-for="c in (dimAttrs || [])" :key="c" class="col-tag">{{ c }}</span>
             <span v-for="c in (dimJoins || []).flatMap((x) => x.attributes || [])" :key="`j-${c}`" class="col-tag joined">+ {{ c }}</span>
+            <span v-if="dimScd2" class="col-tag date">🕰️ valid_from · valid_to · is_current</span>
             <span v-if="dimUnknownRow" class="col-tag sk">+ Unknown (-1)</span>
           </div>
         </div>
@@ -166,7 +170,9 @@ function leftTag(j: JoinSpec, joins: JoinSpec[] | undefined): string {
         <div class="bp-output fct">
           <div class="bp-out-head">
             <strong>{{ fctName || 'fct_events' }}</strong>
-            <span class="badge badge-warning">Fact</span>
+            <span class="badge badge-warning">
+              {{ fctIncremental ? `Fact · Incremental (${fctIncrCol || 'updated_at'})` : 'Fact' }}
+            </span>
           </div>
           <div class="bp-cols">
             <span v-if="fctGrains?.length" class="col-tag key">📌 Grain: {{ fctGrains.join(' + ') }}</span>

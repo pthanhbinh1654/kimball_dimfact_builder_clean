@@ -252,6 +252,10 @@ export const modelsApi = {
     http.post<{ success: boolean; model_name: string; sql: string }>('/models/fact/preview', payload),
   saveFact: (payload: Record<string, unknown>) =>
     http.post<{ success: boolean; model_name: string; sql: string }>('/models/fact/save', payload),
+  previewUnionFact: (payload: Record<string, unknown>) =>
+    http.post<{ success: boolean; model_name: string; sql: string }>('/models/fact/union-preview', payload),
+  saveUnionFact: (payload: Record<string, unknown>) =>
+    http.post<{ success: boolean; model_name: string; sql: string }>('/models/fact/union-save', payload),
   suggestJoins: (stagingModel: string, joinModel = '') =>
     http.get<{ suggestions: DimLookup[]; polymorphic?: Array<{ type_column: string; fk_column: string; distinct_values: string[] }> }>(
       '/models/suggest-joins',

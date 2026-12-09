@@ -15,6 +15,8 @@ from backend.generators.staging import build_staging_sql, save_staging_model
 from backend.routers._model_helpers import (
     build_dim_kwargs,
     build_fact_kwargs,
+    enrich_scd2_lookups,
+    resolve_staging_rules,
     scan_project_models,
     suggest_dim_lookups,
 )
@@ -182,38 +184,9 @@ def generate_bulk_staging():
             cols = item.get("columns") if (is_dict and item.get("columns")) else meta["columns"]
             where_clause = str(item.get("where_clause") or "") if is_dict else ""
 
-            pk_raw_list: list[str] = []
-            if is_dict and item.get("pk_columns"):
-                pk_raw_list = [str(x) for x in item["pk_columns"] if str(x).strip()]
-            elif is_dict and item.get("pk_column"):
-                pk_raw_list = [str(item["pk_column"])]
-            elif meta.get("primary_keys"):
-                pk_raw_list = list(meta["primary_keys"])
-            elif meta.get("suggested_pks"):
-                pk_raw_list = list(meta["suggested_pks"])
-            elif meta.get("suggested_pk"):
-                pk_raw_list = [str(meta["suggested_pk"])]
-
-            dedup_keys: list[str] = []
-            dedup_order: str | list[str] = ""
-            col_names_low = {c["name"].lower(): c["name"] for c in cols if isinstance(c, dict) and c.get("name")}
-            cdc_order = (
-                [col_names_low["_ab_cdc_log_file"], col_names_low["_ab_cdc_log_pos"]]
-                if ("_ab_cdc_log_file" in col_names_low and "_ab_cdc_log_pos" in col_names_low)
-                else ""
+            pk_raw_list, dedup_keys, dedup_order, sd_col = resolve_staging_rules(
+                item, meta, cols, auto_dedup, detect_soft_delete
             )
-            if is_dict and item.get("dedup_keys"):
-                dedup_keys = [str(x) for x in item["dedup_keys"] if str(x).strip()]
-                dedup_order = item.get("dedup_order_by") or cdc_order or str(meta.get("suggested_date") or "")
-            elif auto_dedup and pk_raw_list:
-                dedup_keys = list(pk_raw_list)
-                dedup_order = cdc_order or str(meta.get("suggested_date") or "")
-
-            sd_col = ""
-            if is_dict and item.get("soft_delete_column"):
-                sd_col = str(item["soft_delete_column"])
-            elif detect_soft_delete and meta.get("suggested_soft_delete"):
-                sd_col = str(meta["suggested_soft_delete"])
 
             built = build_staging_sql(
                 source_name=source_name,
@@ -275,6 +248,8 @@ def save_dimension():
             surrogate_key=res["surrogate_key"],
             business_keys=res["business_keys"],
             include_unknown_row=res["include_unknown_row"],
+            scd_type=res.get("scd_type", 1),
+            snapshot=res.get("snapshot"),
             sql=res["sql"],
         )
         return jsonify({"success": True, **res, **saved})
@@ -311,7 +286,9 @@ def preview_fact():
     data: dict[str, Any] = request.get_json(silent=True) or {}
     _, dw_schema = _active_schemas()
     try:
-        return jsonify({"success": True, **build_fact_sql(**build_fact_kwargs(data, _active_db_type(), dw_schema))})
+        kw = build_fact_kwargs(data, _active_db_type(), dw_schema)
+        kw["dim_lookups"] = enrich_scd2_lookups(get_dbt_project_dir(), kw["dim_lookups"])
+        return jsonify({"success": True, **build_fact_sql(**kw)})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -321,7 +298,9 @@ def save_fact():
     data: dict[str, Any] = request.get_json(silent=True) or {}
     _, dw_schema = _active_schemas()
     try:
-        res = build_fact_sql(**build_fact_kwargs(data, _active_db_type(), dw_schema))
+        kw = build_fact_kwargs(data, _active_db_type(), dw_schema)
+        kw["dim_lookups"] = enrich_scd2_lookups(get_dbt_project_dir(), kw["dim_lookups"])
+        res = build_fact_sql(**kw)
         saved = save_fact_model(
             project_dir=get_dbt_project_dir(),
             model_name=res["model_name"],

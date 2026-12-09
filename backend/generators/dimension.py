@@ -7,11 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from backend.adapters.dialects import get_dialect, quote_ident
+from backend.generators.dim_date import build_dim_date_sql  # noqa: F401
+from backend.generators.snapshot import (
+    build_snapshot_sql,
+    remove_snapshot_if_exists,
+    save_snapshot_model,
+)
 from backend.generators.sources_yml import upsert_model_yml
 from backend.security import safe_sql_literal, to_snake_case, validate_identifier
 from backend.services.sql_analyzer import validate_sql
-
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def normalize_dim_name(raw_name: str) -> str:
@@ -57,23 +61,44 @@ def build_dimension_sql(
     join_attributes: list[str] | None = None,
     joins: list[dict[str, Any]] | None = None,
     include_unknown_row: bool = False,
+    scd_type: int = 1,
+    scd_strategy: str = "timestamp",
+    scd_updated_at: str = "",
+    scd_check_cols: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate clean standard dbt Dimension SQL supporting Composite BK, Multi-Joins & Unknown -1."""
+    """Generate clean standard dbt Dimension SQL supporting SCD1/SCD2, Composite BK, Multi-Joins & Unknown -1."""
     dim_name = normalize_dim_name(name)
     validate_identifier(staging_model, "staging_model")
     validate_identifier(target_schema, "target_schema")
+    is_scd2 = int(scd_type) == 2
 
     bks_raw = business_keys if (business_keys and len(business_keys) > 0) else ([business_key] if business_key else [])
     bks = list(dict.fromkeys(validate_identifier(k, "khóa nghiệp vụ") for k in bks_raw if str(k).strip()))
     if not bks:
         raise ValueError("Dimension cần ít nhất 1 cột Khóa nghiệp vụ (Business Key).")
 
+    snapshot_info: dict[str, Any] | None = None
+    base_ref_model = staging_model
+    if is_scd2:
+        snapshot_info = build_snapshot_sql(
+            dim_name=dim_name,
+            staging_model=staging_model,
+            business_keys=bks,
+            target_schema=target_schema,
+            db_type=db_type,
+            strategy=scd_strategy,
+            updated_at_col=scd_updated_at,
+            check_cols=scd_check_cols,
+        )
+        base_ref_model = snapshot_info["snapshot_name"]
+
     bk_set = set(bks)
     clean_attrs = list(dict.fromkeys(validate_identifier(a, "thuộc tính") for a in attributes if a and a not in bk_set))
     sk_col = f"{dim_name[4:]}_sk"
     q_sk = quote_ident(sk_col, db_type)
 
-    sk_inputs = ", ".join(f"'base.{k}'" for k in bks)
+    sk_cols = [*bks, "dbt_valid_from"] if is_scd2 else bks
+    sk_inputs = ", ".join(f"'base.{k}'" for k in sk_cols)
     select_lines = [f"        {{{{ dbt_utils.generate_surrogate_key([{sk_inputs}]) }}}} as {q_sk}"]
     for k in bks:
         select_lines.append(f"        base.{quote_ident(k, db_type)}")
@@ -82,7 +107,7 @@ def build_dimension_sql(
 
     used_out = {sk_col, *bks, *clean_attrs}
     join_items = _normalize_joins(joins, join_model, join_left_col, join_right_col, join_attributes)
-    cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
+    cte_blocks = [f"base as (\n    select * from {{{{ ref('{base_ref_model}') }}}}\n)"]
     join_clauses: list[str] = []
     alias_by_model: dict[str, str] = {"base": "base", staging_model: "base"}
 
@@ -134,6 +159,22 @@ def build_dimension_sql(
                     select_lines.append(f"        {q_src} as {quote_ident(out_col, db_type)}")
                 used_out.add(out_col)
 
+    if is_scd2:
+        q_vf, q_vt = quote_ident("dbt_valid_from", db_type), quote_ident("dbt_valid_to", db_type)
+        q_cur = quote_ident("is_current", db_type)
+        cur_expr = (
+            f"case when base.{q_vt} is null then 1 else 0 end"
+            if get_dialect(db_type).key == "mysql"
+            else f"(base.{q_vt} is null)"
+        )
+        select_lines.extend(
+            [
+                f"        base.{q_vf} as {quote_ident('valid_from', db_type)}",
+                f"        base.{q_vt} as {quote_ident('valid_to', db_type)}",
+                f"        {cur_expr} as {q_cur}",
+            ]
+        )
+
     joins_sql = ("\n" + "\n".join(join_clauses)) if join_clauses else ""
     cte_blocks.append(
         "final as (\n"
@@ -167,94 +208,8 @@ def build_dimension_sql(
         "business_key": bks[0],
         "business_keys": bks,
         "include_unknown_row": include_unknown_row,
-        "sql": sql,
-        "validation": check,
-    }
-
-
-def build_dim_date_sql(
-    *,
-    db_type: str,
-    target_schema: str = "analytics_dw",
-    start_date: str = "2023-01-01",
-    end_date: str = "2026-12-31",
-) -> dict[str, Any]:
-    """Generate a clean cross-DB dim_date model (PostgreSQL or MySQL 8)."""
-    validate_identifier(target_schema, "target_schema")
-    if not _DATE_RE.match(start_date) or not _DATE_RE.match(end_date) or start_date > end_date:
-        raise ValueError("Ngày bắt đầu / kết thúc không hợp lệ (định dạng YYYY-MM-DD).")
-
-    spec = get_dialect(db_type)
-    if spec.key == "mysql":
-        sql = (
-            f"{{{{ config(\n"
-            f"    materialized='table',\n"
-            f"    schema='{target_schema}'\n"
-            f") }}}}\n\n"
-            f"with digits as (\n"
-            f"    select 0 as d union all select 1 union all select 2 union all select 3 union all select 4\n"
-            f"    union all select 5 union all select 6 union all select 7 union all select 8 union all select 9\n"
-            f"),\n\n"
-            f"numbers as (\n"
-            f"    select d0.d + d1.d * 10 + d2.d * 100 + d3.d * 1000 as n\n"
-            f"    from digits d0\n"
-            f"    cross join digits d1\n"
-            f"    cross join digits d2\n"
-            f"    cross join digits d3\n"
-            f"),\n\n"
-            f"date_spine as (\n"
-            f"    select date_add('{start_date}', interval n day) as date_day\n"
-            f"    from numbers\n"
-            f"    where date_add('{start_date}', interval n day) <= '{end_date}'\n"
-            f")\n\n"
-            f"select\n"
-            f"    cast(date_format(date_day, '%Y%m%d') as signed) as date_sk,\n"
-            f"    date_day as full_date,\n"
-            f"    year(date_day) as year_num,\n"
-            f"    quarter(date_day) as quarter_num,\n"
-            f"    month(date_day) as month_num,\n"
-            f"    day(date_day) as day_num,\n"
-            f"    dayofweek(date_day) as day_of_week,\n"
-            f"    case when dayofweek(date_day) in (1, 7) then 1 else 0 end as is_weekend\n"
-            f"from date_spine\n"
-            f"order by date_day\n"
-        )
-    else:
-        sql = (
-            f"{{{{ config(\n"
-            f"    materialized='table',\n"
-            f"    schema='{target_schema}'\n"
-            f") }}}}\n\n"
-            f"with date_spine as (\n"
-            f"    select generate_series(\n"
-            f"        date '{start_date}',\n"
-            f"        date '{end_date}',\n"
-            f"        interval '1 day'\n"
-            f"    )::date as date_day\n"
-            f")\n\n"
-            f"select\n"
-            f"    cast(to_char(date_day, 'YYYYMMDD') as integer) as date_sk,\n"
-            f"    date_day as full_date,\n"
-            f"    extract(year from date_day)::integer as year_num,\n"
-            f"    extract(quarter from date_day)::integer as quarter_num,\n"
-            f"    extract(month from date_day)::integer as month_num,\n"
-            f"    extract(day from date_day)::integer as day_num,\n"
-            f"    extract(isodow from date_day)::integer as day_of_week,\n"
-            f"    (extract(isodow from date_day) in (6, 7)) as is_weekend\n"
-            f"from date_spine\n"
-            f"order by date_day\n"
-        )
-
-    check = validate_sql(sql, db_type)
-    if not check["valid"]:
-        raise ValueError(f"SQL dim_date không hợp lệ theo SQLGlot ({db_type}): {check['error']}")
-
-    return {
-        "model_name": "dim_date",
-        "surrogate_key": "date_sk",
-        "business_key": "full_date",
-        "business_keys": ["full_date"],
-        "include_unknown_row": False,
+        "scd_type": 2 if is_scd2 else 1,
+        "snapshot": snapshot_info,
         "sql": sql,
         "validation": check,
     }
@@ -268,6 +223,8 @@ def save_dimension_model(
     business_key: str = "",
     business_keys: list[str] | None = None,
     include_unknown_row: bool = False,
+    scd_type: int = 1,
+    snapshot: dict[str, Any] | None = None,
     sql: str,
     description: str = "",
 ) -> dict[str, str]:
@@ -276,16 +233,26 @@ def save_dimension_model(
     sql_path.parent.mkdir(parents=True, exist_ok=True)
     sql_path.write_text(sql, encoding="utf-8")
 
+    snap_path = ""
+    if int(scd_type) == 2 and snapshot and snapshot.get("snapshot_name") and snapshot.get("sql"):
+        snap_path = save_snapshot_model(project_dir, str(snapshot["snapshot_name"]), str(snapshot["sql"]))
+    else:
+        remove_snapshot_if_exists(project_dir, model_name)
+
     bks = [k for k in (business_keys or ([business_key] if business_key else [])) if k and k != surrogate_key]
     yml_cols = [{"name": surrogate_key, "tests": ["unique", "not_null"]}]
     combo_unique: list[str] = []
-    if len(bks) == 1:
-        yml_cols.append({"name": bks[0], "tests": ["unique"] if include_unknown_row else ["unique", "not_null"]})
-    elif len(bks) >= 2:
-        combo_unique = bks
-        if not include_unknown_row:
-            for k in bks:
-                yml_cols.append({"name": k, "tests": ["not_null"]})
+    if int(scd_type) == 1:
+        if len(bks) == 1:
+            yml_cols.append({"name": bks[0], "tests": ["unique"] if include_unknown_row else ["unique", "not_null"]})
+        elif len(bks) >= 2:
+            combo_unique = bks
+            if not include_unknown_row:
+                for k in bks:
+                    yml_cols.append({"name": k, "tests": ["not_null"]})
+    elif not include_unknown_row:
+        for k in bks:
+            yml_cols.append({"name": k, "tests": ["not_null"]})
 
     yml_path = upsert_model_yml(
         project_dir / "models" / "marts" / "_marts.yml",
@@ -294,8 +261,11 @@ def save_dimension_model(
         columns=yml_cols,
         composite_unique_columns=combo_unique,
     )
-    return {
+    out = {
         "model_name": model_name,
         "sql_path": f"models/marts/{model_name}.sql",
         "yml_path": f"models/marts/{yml_path.name}",
     }
+    if snap_path:
+        out["snapshot_path"] = snap_path
+    return out

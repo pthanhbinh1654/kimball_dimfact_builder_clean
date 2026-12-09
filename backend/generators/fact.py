@@ -52,11 +52,17 @@ def build_fact_sql(
     coalesce_unknown_sk: bool = True,
     is_factless: bool = False,
     where_clause: str = "",
+    materialized: str = "table",
+    incremental_column: str = "",
 ) -> dict[str, Any]:
-    """Generate clean standard dbt Fact SQL supporting Composite Grain, Factless, Role-Playing & Polymorphic Joins."""
+    """Generate clean standard dbt Fact SQL supporting Incremental, Composite Grain, Factless, Role-Playing & Polymorphic."""
     fct_name = normalize_fact_name(name)
     validate_identifier(staging_model, "staging_model")
     validate_identifier(target_schema, "target_schema")
+    is_incr = str(materialized or "table").strip().lower() == "incremental"
+    incr_col = ""
+    if is_incr:
+        incr_col = validate_identifier(str(incremental_column or "").strip(), "cột mốc Incremental (updated_at)")
 
     grains_raw = grain_columns if (grain_columns and len(grain_columns) > 0) else ([grain_column] if grain_column else [])
     grains = list(dict.fromkeys(validate_identifier(g, "khóa định danh (Grain)") for g in grains_raw if str(g).strip()))
@@ -68,7 +74,20 @@ def build_fact_sql(
         raise ValueError("Bảng Fact cần chọn ít nhất 1 cột số liệu (Measure), hoặc bật chế độ Factless.")
 
     sec_joins = _normalize_sec_joins(joins, join_model, join_left_col, join_right_col)
-    cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
+    if is_incr:
+        q_ic = quote_ident(incr_col, db_type)
+        base_cte = (
+            f"base as (\n"
+            f"    select * from {{{{ ref('{staging_model}') }}}}\n"
+            f"    {{% if is_incremental() %}}\n"
+            f"    where (select max({q_ic}) from {{{{ this }}}}) is null\n"
+            f"       or {q_ic} >= (select max({q_ic}) from {{{{ this }}}})\n"
+            f"    {{% endif %}}\n"
+            f")"
+        )
+    else:
+        base_cte = f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"
+    cte_blocks = [base_cte]
     join_clauses: list[str] = []
     sec_alias_map: dict[str, str] = {"base": "base", staging_model: "base"}
 
@@ -130,7 +149,11 @@ def build_fact_sql(
         fk_src = sec_alias_map.get(raw_src, "base") if raw_src != "base" else "base"
 
         alias = f"d{idx}"
-        cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{dim_model}') }}}}\n)")
+        if lk.get("scd2_current_only"):
+            q_vt = quote_ident("valid_to", db_type)
+            cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{dim_model}') }}}}\n    where {q_vt} is null\n)")
+        else:
+            cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{dim_model}') }}}}\n)")
         on_parts = [f"{fk_src}.{quote_ident(fact_fk, db_type)} = {alias}.{quote_ident(dim_key, db_type)}"]
 
         poly_col = str(lk.get("constant_col") or "").strip()
@@ -189,6 +212,11 @@ def build_fact_sql(
         if not expr or ";" in expr:
             raise ValueError(f"Biểu thức cho cột '{alias}' không hợp lệ.")
         select_lines.append(f"        {expr} as {quote_ident(alias, db_type)}")
+        used_out.add(alias)
+
+    if is_incr and incr_col not in used_out:
+        select_lines.append(f"        base.{quote_ident(incr_col, db_type)}")
+        used_out.add(incr_col)
 
     joins_sql = ("\n" + "\n".join(join_clauses)) if join_clauses else ""
     where_sql = ""
@@ -206,14 +234,20 @@ def build_fact_sql(
         ")"
     )
 
-    sql = (
-        f"{{{{ config(\n"
-        f"    materialized='table',\n"
-        f"    schema='{target_schema}'\n"
-        f") }}}}\n\n"
-        f"with {',\n\n'.join(cte_blocks)}\n\n"
-        f"select * from final\n"
-    )
+    if is_incr:
+        uk_cfg = f"'{grains[0]}'" if len(grains) == 1 else "[" + ", ".join(f"'{g}'" for g in grains) + "]"
+        cfg_block = (
+            f"{{{{ config(\n"
+            f"    materialized='incremental',\n"
+            f"    unique_key={uk_cfg},\n"
+            f"    incremental_strategy='delete+insert',\n"
+            f"    schema='{target_schema}'\n"
+            f") }}}}"
+        )
+    else:
+        cfg_block = f"{{{{ config(\n    materialized='table',\n    schema='{target_schema}'\n) }}}}"
+
+    sql = f"{cfg_block}\n\nwith {',\n\n'.join(cte_blocks)}\n\nselect * from final\n"
 
     check = validate_sql(sql, db_type)
     if not check["valid"]:
@@ -223,6 +257,8 @@ def build_fact_sql(
         "model_name": fct_name,
         "grain_column": grains[0],
         "grain_columns": grains,
+        "materialized": "incremental" if is_incr else "table",
+        "incremental_column": incr_col,
         "sql": sql,
         "validation": check,
     }

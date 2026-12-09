@@ -49,16 +49,18 @@ def ensure_dbt_project(project_dir: Path) -> Path:
     """Create a clean, standard dbt Labs project layout if missing."""
     (project_dir / "models" / "staging").mkdir(parents=True, exist_ok=True)
     (project_dir / "models" / "marts").mkdir(parents=True, exist_ok=True)
+    (project_dir / "snapshots").mkdir(parents=True, exist_ok=True)
     (project_dir / "macros").mkdir(parents=True, exist_ok=True)
 
     dbt_project_yml = project_dir / "dbt_project.yml"
     if not dbt_project_yml.exists():
         cfg = {
             "name": "dimfact_v2",
-            "version": "2.0.0",
+            "version": "1.6.0",
             "config-version": 2,
             "profile": "dimfact_v2",
             "model-paths": ["models"],
+            "snapshot-paths": ["snapshots"],
             "macro-paths": ["macros"],
             "target-path": "target",
             "clean-targets": ["target", "dbt_packages"],
@@ -73,6 +75,14 @@ def ensure_dbt_project(project_dir: Path) -> Path:
             yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
+    else:
+        existing_cfg = yaml.safe_load(dbt_project_yml.read_text(encoding="utf-8")) or {}
+        if "snapshot-paths" not in existing_cfg:
+            existing_cfg["snapshot-paths"] = ["snapshots"]
+            dbt_project_yml.write_text(
+                yaml.safe_dump(existing_cfg, sort_keys=False, allow_unicode=True),
+                encoding="utf-8",
+            )
 
     packages_yml = project_dir / "packages.yml"
     if not packages_yml.exists():
