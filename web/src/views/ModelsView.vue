@@ -46,6 +46,7 @@ const dimStaging = ref('')
 const dimName = ref('')
 const dimBk = ref('')
 const dimExtraBks = ref<string[]>([])
+const showDimCombo = ref(false)
 const dimAttrs = ref<string[]>([])
 const dimJoins = ref<JoinSpec[]>([])
 const dimUnknownRow = ref(true)
@@ -55,6 +56,7 @@ const fctStaging = ref('')
 const fctName = ref('')
 const fctGrain = ref('')
 const fctExtraGrains = ref<string[]>([])
+const showFctCombo = ref(false)
 const fctMeasures = ref<string[]>([])
 const fctJoins = ref<JoinSpec[]>([])
 const fctEventDate = ref('')
@@ -103,8 +105,23 @@ watch(dimStaging, (name) => {
   const pk = m.columns.find((c) => c === 'id' || c.endsWith('_id')) || m.columns[0] || ''
   dimBk.value = pk
   dimExtraBks.value = []
+  showDimCombo.value = false
   dimJoins.value = []
   dimAttrs.value = m.columns.filter((c) => c !== pk)
+})
+
+watch(dimBk, (bk) => {
+  dimExtraBks.value = dimExtraBks.value.filter((c) => c !== bk)
+})
+
+watch(fctGrain, (gr) => {
+  fctExtraGrains.value = fctExtraGrains.value.filter((c) => c !== gr)
+})
+
+watch(fctAllGrains, (grains) => {
+  if (grains.length > 0) {
+    fctMeasures.value = fctMeasures.value.filter((c) => !grains.includes(c))
+  }
 })
 
 watch(fctStaging, async (name) => {
@@ -116,9 +133,14 @@ watch(fctStaging, async (name) => {
   const exactPk = m.columns.find((c) => c === 'id' || c === `${entitySing}_id` || c === `${entitySing.split('_').pop()}_id`)
   const c0 = m.columns[0] || ''
   const c1 = m.columns[1] || ''
-  const isCombo = !exactPk && /(_code|_id|_no)$/.test(c0) && /(_no|_seq|_line|_item)$/.test(c1)
+  const isCombo =
+    !exactPk &&
+    /(^ma_|^so_|_code$|_id$|_no$|_key$|_date$)/i.test(c0) &&
+    /(_no$|_seq$|_line$|_item$|_idx$|_id$)/i.test(c1) &&
+    c0 !== c1
   fctGrain.value = exactPk || c0
   fctExtraGrains.value = isCombo ? [c1] : []
+  showFctCombo.value = isCombo
   fctJoins.value = []
   const grainSet = new Set([fctGrain.value, ...fctExtraGrains.value])
   fctMeasures.value = m.columns.filter(
@@ -128,7 +150,7 @@ watch(fctStaging, async (name) => {
       !c.endsWith('_pk') &&
       !c.endsWith('_at') &&
       !c.endsWith('_date') &&
-      /(amount|price|qty|quantity|total|cost|fee|discount|revenue|count|duration)/i.test(c),
+      /(amount|price|qty|quantity|total|cost|fee|discount|revenue|count|duration|balance|limit|hours|weight)/i.test(c),
   )
   const dt = m.columns.find((c) => c.endsWith('_date') || c.endsWith('_at')) || ''
   fctEventDate.value = dt
@@ -298,7 +320,7 @@ function factPayload() {
     name: fctName.value,
     staging_model: fctStaging.value,
     grain_columns: fctAllGrains.value,
-    measures: fctMeasures.value,
+    measures: fctMeasures.value.filter((c) => !fctAllGrains.value.includes(c)),
     joins: fctJoins.value.filter((j) => j.model && j.left_col && j.right_col),
     event_date_column: fctEventDate.value,
     event_date_source: fctEventDateSource.value,
@@ -592,21 +614,43 @@ onMounted(async () => {
                 />
               </div>
               <div class="field">
-                <label for="dim-bk">
-                  3. Khóa nghiệp vụ (Business Key)
-                  <HelpTip text="Cột định danh duy nhất của đối tượng trong hệ thống gốc." example="VD: customer_id, product_id" />
-                </label>
+                <div class="field-top">
+                  <label for="dim-bk">
+                    3. Khóa nghiệp vụ (Business Key)
+                    <HelpTip text="Cột định danh duy nhất của đối tượng trong hệ thống gốc. Có thể ghép nhiều cột nếu không có 1 ID đơn." example="VD: customer_id hoặc currency_code + rate_date" />
+                  </label>
+                  <button
+                    v-if="dimBaseCols.length > 1"
+                    type="button"
+                    class="btn-link"
+                    @click="showDimCombo = !showDimCombo"
+                  >
+                    {{ showDimCombo ? 'Thu gọn' : '+ Ghép khóa' }}
+                  </button>
+                </div>
                 <select id="dim-bk" v-model="dimBk" name="dim_bk">
                   <option value="">-- Chọn cột khóa --</option>
                   <option v-for="c in dimBaseCols" :key="c" :value="c">{{ c }}</option>
                 </select>
+                <div v-if="dimAllBks.length > 1" class="combo-summary">
+                  Khóa ghép: <code>{{ dimAllBks.join(' + ') }}</code>
+                </div>
+                <div v-if="showDimCombo && dimBaseCols.length > 1" class="combo-picker">
+                  <span class="muted">Chọn thêm cột ghép vào khóa nghiệp vụ:</span>
+                  <div class="chip-grid">
+                    <label v-for="c in dimBaseCols.filter((x) => x !== dimBk)" :key="`ebk-${c}`" :for="`dim-ebk-${c}`" class="chip-check">
+                      <input :id="`dim-ebk-${c}`" v-model="dimExtraBks" :name="`dim_ebk_${c}`" type="checkbox" :value="c" />
+                      <span>{{ c }}</span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div class="field">
-              <span class="field-heading">4. Cột thuộc tính giữ lại ({{ dimAttrs.length }})</span>
+              <span class="field-heading">4. Cột thuộc tính giữ lại ({{ dimAttrs.filter((c) => !dimAllBks.includes(c)).length }})</span>
               <div v-if="dimBaseCols.length > 0" class="chip-grid">
-                <label v-for="c in dimBaseCols.filter((x) => x !== dimBk)" :key="c" :for="`dim-attr-${c}`" class="chip-check">
+                <label v-for="c in dimBaseCols.filter((x) => !dimAllBks.includes(x))" :key="c" :for="`dim-attr-${c}`" class="chip-check">
                   <input :id="`dim-attr-${c}`" v-model="dimAttrs" :name="`dim_attr_${c}`" type="checkbox" :value="c" />
                   <span>{{ c }}</span>
                 </label>
@@ -615,16 +659,7 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Khóa ghép (Composite Key), nối nhiều bảng phụ &amp; Unknown (-1)</summary>
-              <div v-if="dimBaseCols.length > 1" class="field">
-                <span class="field-heading">Thêm cột khóa ghép (nếu bảng không có 1 ID duy nhất)</span>
-                <div class="chip-grid">
-                  <label v-for="c in dimBaseCols.filter((x) => x !== dimBk)" :key="`ebk-${c}`" :for="`dim-ebk-${c}`" class="chip-check">
-                    <input :id="`dim-ebk-${c}`" v-model="dimExtraBks" :name="`dim_ebk_${c}`" type="checkbox" :value="c" />
-                    <span>{{ c }}</span>
-                  </label>
-                </div>
-              </div>
+              <summary>Nâng cao: Nối nhiều bảng phụ (Snowflake / Tự nối) &amp; Unknown (-1)</summary>
               <MultiJoinEditor
                 v-model:joins="dimJoins"
                 :base-model="dimStaging"
@@ -686,24 +721,46 @@ onMounted(async () => {
                 />
               </div>
               <div class="field">
-                <label for="fct-grain">
-                  3. Khóa định danh dòng (Grain)
-                  <HelpTip
-                    text="Mỗi dòng trong bảng Fact đại diện cho 1 đơn vị sự kiện nào? Cột này phải duy nhất cho từng dòng."
-                    example="VD: order_item_id cho bảng chi tiết đơn hàng"
-                  />
-                </label>
+                <div class="field-top">
+                  <label for="fct-grain">
+                    3. Khóa định danh dòng (Grain)
+                    <HelpTip
+                      text="Mỗi dòng trong bảng Fact đại diện cho 1 đơn vị sự kiện nào? Nếu cần ghép nhiều cột (Composite Grain), bấm '+ Ghép cột'."
+                      example="VD: order_item_id hoặc ma_hop_dong + line_seq"
+                    />
+                  </label>
+                  <button
+                    v-if="fctBaseCols.length > 1"
+                    type="button"
+                    class="btn-link"
+                    @click="showFctCombo = !showFctCombo"
+                  >
+                    {{ showFctCombo ? 'Thu gọn' : '+ Ghép cột' }}
+                  </button>
+                </div>
                 <select id="fct-grain" v-model="fctGrain" name="fct_grain">
                   <option value="">-- Chọn cột Grain --</option>
                   <option v-for="c in fctBaseCols" :key="c" :value="c">{{ c }}</option>
                 </select>
+                <div v-if="fctAllGrains.length > 1" class="combo-summary">
+                  Grain ghép: <code>{{ fctAllGrains.join(' + ') }}</code>
+                </div>
+                <div v-if="showFctCombo && fctBaseCols.length > 1" class="combo-picker">
+                  <span class="muted">Chọn thêm cột ghép vào Grain (Composite Grain):</span>
+                  <div class="chip-grid">
+                    <label v-for="c in fctBaseCols.filter((x) => x !== fctGrain)" :key="`egr-${c}`" :for="`fct-egr-${c}`" class="chip-check">
+                      <input :id="`fct-egr-${c}`" v-model="fctExtraGrains" :name="`fct_egr_${c}`" type="checkbox" :value="c" />
+                      <span>{{ c }}</span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div class="field">
-              <span class="field-heading">4. Cột số liệu đo lường (Measures: {{ fctMeasures.length }})</span>
+              <span class="field-heading">4. Cột số liệu đo lường (Measures: {{ fctMeasures.filter((c) => !fctAllGrains.includes(c)).length }})</span>
               <div v-if="fctBaseCols.length > 0" class="chip-grid">
-                <label v-for="c in fctBaseCols.filter((x) => x !== fctGrain)" :key="c" :for="`fct-m-${c}`" class="chip-check">
+                <label v-for="c in fctBaseCols.filter((x) => !fctAllGrains.includes(x))" :key="c" :for="`fct-m-${c}`" class="chip-check">
                   <input :id="`fct-m-${c}`" v-model="fctMeasures" :name="`fct_m_${c}`" type="checkbox" :value="c" />
                   <span>{{ c }}</span>
                 </label>
@@ -738,16 +795,7 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Grain ghép nhiều cột, nối nhiều Staging phụ, Orphan (-1) &amp; WHERE</summary>
-              <div v-if="fctBaseCols.length > 1" class="field">
-                <span class="field-heading">Thêm cột Grain ghép (Composite Grain, VD: invoice_code + line_no)</span>
-                <div class="chip-grid">
-                  <label v-for="c in fctBaseCols.filter((x) => x !== fctGrain)" :key="`egr-${c}`" :for="`fct-egr-${c}`" class="chip-check">
-                    <input :id="`fct-egr-${c}`" v-model="fctExtraGrains" :name="`fct_egr_${c}`" type="checkbox" :value="c" />
-                    <span>{{ c }}</span>
-                  </label>
-                </div>
-              </div>
+              <summary>Nâng cao: Nối nhiều Staging phụ, Orphan (-1), Ngày sự kiện &amp; WHERE</summary>
               <label for="fct-opt-orphan" class="toggle-line" style="margin-bottom: 10px">
                 <input id="fct-opt-orphan" v-model="fctCoalesceUnknown" name="fct_coalesce_unknown" type="checkbox" />
                 <span>Bảo toàn dòng thiếu khóa Dimension (<code>COALESCE(sk, '-1')</code>, không làm rơi giao dịch)</span>
@@ -1202,6 +1250,41 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.field-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.btn-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.btn-link:hover {
+  text-decoration: underline;
+}
+.combo-summary {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--success);
+  font-weight: 600;
+}
+.combo-picker {
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--accent);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
 }
 @media (max-width: 960px) {
   .workspace-grid {
