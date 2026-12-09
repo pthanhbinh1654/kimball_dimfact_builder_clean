@@ -805,7 +805,7 @@ onMounted(async () => {
                 :base-model="fctStaging"
                 :base-cols="fctBaseCols"
                 :staging-models="stagingModels"
-                :show-attributes="false"
+                :show-attributes="true"
                 id-prefix="fct"
               />
               <div class="grid-2">

@@ -150,10 +150,12 @@ def build_fact_sql(
         else:
             select_lines.append(f"        {alias}.{q_sk} as {q_out}")
 
+    ed_src = ""
     if event_date_column:
         validate_identifier(event_date_column, "cột ngày sự kiện")
         ed_src = "sec" if (sec_joins and event_date_source == "sec") else "base"
-        select_lines.append(f"        {ed_src}.{quote_ident(event_date_column, db_type)}")
+        if not (ed_src == "base" and event_date_column in grain_set):
+            select_lines.append(f"        {ed_src}.{quote_ident(event_date_column, db_type)}")
 
     if is_factless and not clean_measures:
         select_lines.append(f"        1 as {quote_ident('event_count', db_type)}")
@@ -161,6 +163,25 @@ def build_fact_sql(
         for col in clean_measures:
             if col not in grain_set:
                 select_lines.append(f"        base.{quote_ident(col, db_type)}")
+
+    used_out = set(grains) | set(used_sk_aliases) | set(clean_measures)
+    if event_date_column:
+        used_out.add(event_date_column)
+    if is_factless and not clean_measures:
+        used_out.add("event_count")
+    for idx, sj in enumerate(sec_joins, start=1):
+        s_alias = "sec" if idx == 1 else f"sec{idx}"
+        for a in (sj.get("attributes") or []):
+            col = validate_identifier(str(a), "cột bảng phụ")
+            if s_alias == ed_src and col == event_date_column:
+                continue
+            out_col = col if col not in used_out else validate_identifier(f"{s_alias}_{col}", "bí danh cột")
+            if out_col not in used_out:
+                q_src = f"{s_alias}.{quote_ident(col, db_type)}"
+                select_lines.append(
+                    f"        {q_src}" if out_col == col else f"        {q_src} as {quote_ident(out_col, db_type)}"
+                )
+                used_out.add(out_col)
 
     for extra in (extra_columns or []):
         alias = validate_identifier(str(extra.get("alias") or ""), "tên cột bổ sung")

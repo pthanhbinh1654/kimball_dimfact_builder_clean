@@ -176,6 +176,7 @@ function leftTag(j: JoinSpec, joins: JoinSpec[] | undefined): string {
             <span v-if="fctEventDate" class="col-tag date">📅 {{ fctEventDate }}</span>
             <span v-if="fctIsFactless && !(fctMeasures?.length)" class="col-tag measure">📊 event_count = 1 (Factless)</span>
             <span v-for="m in (fctMeasures || [])" :key="m" class="col-tag measure">📊 {{ m }}</span>
+            <span v-for="c in (fctJoins || []).flatMap((x) => x.attributes || [])" :key="`fj-${c}`" class="col-tag joined">+ {{ c }}</span>
           </div>
         </div>
       </template>

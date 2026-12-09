@@ -102,7 +102,7 @@ def suggest_dim_lookups(
     dims = [m for m in all_models if m["kind"] == "dimension" and m["name"] != "dim_date"]
     suggestions: list[dict[str, Any]] = []
 
-    # 1. Standard exact-key matching
+    # 1. Standard exact-key & Role-Playing suffix matching (e.g. sender_branch_id -> dim_org_branches)
     for m in dims:
         sk_col = next((c for c in m["columns"] if c.endswith("_sk")), f"{m['name'][4:]}_sk")
         bk_col = next((c for c in m["columns"] if c != sk_col), "")
@@ -117,6 +117,22 @@ def suggest_dim_lookups(
                     "dim_sk": sk_col,
                     "fact_fk": bk_col,
                     "fk_source": fk_src,
+                }
+            )
+            continue
+        # Role-Playing FKs: columns ending with '_<bk_col>' (e.g. sender_branch_id, receiver_branch_id)
+        suffix = f"_{bk_col}"
+        rp_cols = [c for c in (stg["columns"] if stg else []) if c.endswith(suffix) and c != bk_col]
+        for rp_col in rp_cols:
+            out_alias = f"{rp_col.removesuffix('_id')}_sk"
+            suggestions.append(
+                {
+                    "dim_model": m["name"],
+                    "dim_key": bk_col,
+                    "dim_sk": sk_col,
+                    "output_alias": out_alias,
+                    "fact_fk": rp_col,
+                    "fk_source": "base",
                 }
             )
 
@@ -186,6 +202,7 @@ def _match_dim_by_type_value(dims: list[dict[str, Any]], raw_val: str) -> dict[s
     token = _singularize(raw_val.strip().lower().split(".")[-1])
     for d in dims:
         bare = d["name"].lower().removeprefix("dim_")
-        if _singularize(bare) == token or bare == token:
+        last_part = bare.split("_")[-1]
+        if _singularize(bare) == token or bare == token or _singularize(last_part) == token or last_part == token:
             return d
     return None

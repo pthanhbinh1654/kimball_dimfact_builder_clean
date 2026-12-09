@@ -92,6 +92,7 @@ def inspect_table(engine: Engine, db_type: str, schema: str, table: str) -> dict
 
     columns: list[dict[str, Any]] = []
     suggested_date = ""
+    fallback_date = ""
     suggested_soft_delete = ""
     numeric_measure_count = 0
     for col in cols_raw:
@@ -106,8 +107,11 @@ def inspect_table(engine: Engine, db_type: str, schema: str, table: str) -> dict
         is_date = any(h in tlow for h in _DATE_HINTS)
         if is_num:
             numeric_measure_count += 1
-        if is_date and not is_soft_del and not suggested_date:
-            suggested_date = cname
+        if is_date and not is_soft_del:
+            if any(h in snake for h in ("updated", "modified", "loaded", "ingested")) and not suggested_date:
+                suggested_date = cname
+            elif not fallback_date:
+                fallback_date = cname
         if is_soft_del and not suggested_soft_delete:
             suggested_soft_delete = cname
         columns.append(
@@ -122,6 +126,9 @@ def inspect_table(engine: Engine, db_type: str, schema: str, table: str) -> dict
                 "is_soft_delete": is_soft_del,
             }
         )
+
+    if not suggested_date:
+        suggested_date = fallback_date
 
     suggested_pks = pk_cols if pk_cols else _guess_pks(table, columns)
     suggested_pk = suggested_pks[0] if suggested_pks else ""
@@ -227,7 +234,9 @@ def _guess_pks(table: str, columns: list[dict[str, Any]]) -> list[str]:
             return [c["name"]]
     if len(columns) >= 2:
         c0, c1 = columns[0]["suggested_name"], columns[1]["suggested_name"]
-        if c0.endswith(("_code", "_id", "_no")) and c1.endswith(("_no", "_seq", "_line", "_item")):
+        c0_keyish = c0.startswith(("ma_", "so_")) or c0.endswith(("_code", "_id", "_no", "_key", "_date"))
+        c1_keyish = c1.endswith(("_no", "_seq", "_line", "_item", "_idx", "_id", "_code"))
+        if c0_keyish and c1_keyish and c0 != c1:
             return [columns[0]["name"], columns[1]["name"]]
     if columns[0]["suggested_name"].endswith("_id"):
         return [columns[0]["name"]]
