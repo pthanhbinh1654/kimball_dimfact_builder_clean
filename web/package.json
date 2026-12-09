@@ -1,5 +1,6 @@
 {
-  "name": "web",
+  "name": "dimfact-studio-web",
+  "version": "1.5.0",
   "private": true,
   "version": "0.0.0",
   "type": "module",

@@ -38,7 +38,7 @@ def create_app() -> Flask:
         return jsonify(
             {
                 "status": "ok",
-                "version": "2.0.0",
+                "version": "1.5.0",
                 "dbt_cli": find_dbt_executable() is not None,
                 "vue_dist": (WEB_DIST_DIR / "index.html").exists(),
             }
@@ -77,7 +77,7 @@ def main() -> None:
     dbt_bin = find_dbt_executable()
 
     print("=" * 60)
-    print("Dimfact V2.1-B2 — Visual dbt Studio")
+    print("Dimfact v1.5.0 — Visual dbt Studio")
     print("=" * 60)
     print(f"Vue dist : {'OK' if (WEB_DIST_DIR / 'index.html').exists() else 'CHUA BUILD (cd web && npm run build)'}")
     print(f"dbt CLI  : {dbt_bin or 'Built-in DAG Executor'}")

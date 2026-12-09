@@ -1,4 +1,4 @@
-# Dimfact V2.0 — Core Runtime Dependencies
+# Dimfact v1.5.0 — Core Runtime Dependencies
 Flask>=3.0.0
 flask-cors>=4.0.0
 SQLAlchemy>=2.0.0

@@ -1,4 +1,4 @@
-"""Root entry point to launch Dimfact V2.0 server cleanly."""
+"""Root entry point to launch Dimfact v1.5.0 Visual dbt Studio."""
 
 from backend.app import main
 
