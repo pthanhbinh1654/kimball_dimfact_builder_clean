@@ -37,6 +37,9 @@ def _replace_sk_placeholder(raw_cols: str) -> str:
     return f"MD5(CONCAT({joined}))"
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def validate_sql(sql: str, db_type: str) -> dict[str, Any]:
     """Parse dbt SQL with SQLGlot for the target dialect and return diagnostics + output columns."""
     dialect = get_dialect(db_type).sqlglot_dialect
@@ -54,7 +57,7 @@ def validate_sql(sql: str, db_type: str) -> dict[str, Any]:
         return {
             "valid": False,
             "dialect": dialect,
-            "error": str(exc),
+            "error": _ANSI_RE.sub("", str(exc)),
             "output_columns": [],
         }
 

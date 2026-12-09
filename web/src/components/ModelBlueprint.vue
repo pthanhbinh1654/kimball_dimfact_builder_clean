@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DimLookup } from '@/api/v2'
+import type { DimLookup, JoinSpec } from '@/api/v2'
 
 defineProps<{
   mode: 'staging' | 'dimension' | 'fact'
@@ -16,19 +16,14 @@ defineProps<{
   dimStaging?: string
   dimBks?: string[]
   dimAttrs?: string[]
-  dimJoinModel?: string
-  dimJoinLeft?: string
-  dimJoinRight?: string
-  dimJoinAttrs?: string[]
+  dimJoins?: JoinSpec[]
   dimUnknownRow?: boolean
   // Fact visual props
   fctName?: string
   fctStaging?: string
   fctGrains?: string[]
   fctMeasures?: string[]
-  fctJoinModel?: string
-  fctJoinLeft?: string
-  fctJoinRight?: string
+  fctJoins?: JoinSpec[]
   fctEventDate?: string
   fctLookups?: DimLookup[]
   fctCoalesceUnknown?: boolean
@@ -78,14 +73,15 @@ defineProps<{
             <small>Bảng chính</small>
             <strong>{{ dimStaging }}</strong>
           </div>
-          <template v-if="dimJoinModel">
+          <template v-for="(j, ji) in (dimJoins || []).filter((x) => x.model)" :key="ji">
             <div class="bp-join-badge">
               LEFT JOIN
-              <code>{{ dimJoinLeft }} = {{ dimJoinRight }}</code>
+              <code>{{ j.left_col }} = {{ j.right_col }}</code>
+              <code v-if="j.constant_col && j.constant_value">{{ j.constant_col }}='{{ j.constant_value }}'</code>
             </div>
             <div class="bp-node stg">
-              <small>Bảng phụ</small>
-              <strong>{{ dimJoinModel }}</strong>
+              <small>Bảng phụ #{{ ji + 1 }}</small>
+              <strong>{{ j.model }}</strong>
             </div>
           </template>
         </div>
@@ -101,7 +97,7 @@ defineProps<{
             <span class="col-tag sk">🔑 {{ (dimName || 'dim_entity').replace(/^dim_/, '') }}_sk</span>
             <span v-if="dimBks?.length" class="col-tag key">📌 {{ dimBks.join(' + ') }}</span>
             <span v-for="c in (dimAttrs || [])" :key="c" class="col-tag">{{ c }}</span>
-            <span v-for="c in (dimJoinAttrs || [])" :key="`j-${c}`" class="col-tag joined">+ {{ c }}</span>
+            <span v-for="c in (dimJoins || []).flatMap((x) => x.attributes || [])" :key="`j-${c}`" class="col-tag joined">+ {{ c }}</span>
             <span v-if="dimUnknownRow" class="col-tag sk">+ Unknown (-1)</span>
           </div>
         </div>
@@ -119,14 +115,15 @@ defineProps<{
             <small>Giao dịch chính</small>
             <strong>{{ fctStaging }}</strong>
           </div>
-          <template v-if="fctJoinModel">
+          <template v-for="(j, ji) in (fctJoins || []).filter((x) => x.model)" :key="ji">
             <div class="bp-join-badge">
               LEFT JOIN
-              <code>{{ fctJoinLeft }} = {{ fctJoinRight }}</code>
+              <code>{{ j.left_col }} = {{ j.right_col }}</code>
+              <code v-if="j.constant_col && j.constant_value">{{ j.constant_col }}='{{ j.constant_value }}'</code>
             </div>
             <div class="bp-node stg">
-              <small>Staging phụ</small>
-              <strong>{{ fctJoinModel }}</strong>
+              <small>Staging phụ #{{ ji + 1 }}</small>
+              <strong>{{ j.model }}</strong>
             </div>
           </template>
         </div>

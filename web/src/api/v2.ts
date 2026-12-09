@@ -101,9 +101,27 @@ export interface DimLookup {
   dim_key: string
   dim_sk: string
   fact_fk: string
-  fk_source: 'base' | 'sec'
+  fk_source: string
   constant_col?: string
   constant_value?: string
+}
+
+export interface JoinSpec {
+  model: string
+  left_col: string
+  right_col: string
+  attributes?: string[]
+  constant_col?: string
+  constant_value?: string
+}
+
+export interface StagingTableOverride {
+  name: string
+  pk_columns: string[]
+  dedup_keys: string[]
+  dedup_order_by: string
+  soft_delete_column: string
+  where_clause: string
 }
 
 export interface RunModelResult {
@@ -203,6 +221,11 @@ export const modelsApi = {
   get: (layer: string, name: string) =>
     http.get<{ name: string; layer: string; path: string; sql: string; columns: string[] }>(
       `/models/${layer}/${name}`,
+    ),
+  updateSql: (layer: string, name: string, sql: string) =>
+    http.put<{ success: boolean; name: string; layer: string; path: string; sql: string; columns: string[] }>(
+      `/models/${layer}/${name}`,
+      { sql },
     ),
   remove: (layer: string, name: string) => http.delete(`/models/${layer}/${name}`),
   bulkStaging: (payload: Record<string, unknown>) =>

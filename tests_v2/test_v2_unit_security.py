@@ -130,3 +130,35 @@ def test_dbt_stream_parser_extracts_live_model_and_test_events():
 
     e3 = parse_dbt_line("14:01:04  3 of 9 PASS unique_dim_customers_customers_sk .... [PASS in 0.08s]")
     assert e3 == {"kind": "test", "event": "done", "name": "unique_dim_customers_customers_sk", "status": "pass", "failures": 0, "duration_sec": 0.08}
+
+
+def test_manual_sql_edit_validates_with_sqlglot_and_blocks_bad_syntax(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("DIMFACT_WORKSPACE_DIR", str(tmp_path))
+    app = create_app()
+    client = app.test_client()
+
+    # Save a valid dimension first
+    r = client.post(
+        "/api/models/dimension/date",
+        json={"start_date": "2025-01-01", "end_date": "2025-01-05"},
+    )
+    assert r.status_code == 200
+
+    # Reject broken SQL syntax
+    bad = client.put("/api/models/marts/dim_date", json={"sql": "SELECT FROM WHERE ???"})
+    assert bad.status_code == 400
+
+    # Reject path traversal & invalid identifiers
+    trav = client.put("/api/models/marts/..%2Fevil", json={"sql": "SELECT 1 AS a"})
+    assert trav.status_code in (400, 404, 405)
+    bad_name = client.put("/api/models/marts/..evil", json={"sql": "SELECT 1 AS a"})
+    assert bad_name.status_code == 400
+
+    # Accept valid manual SQL edit
+    custom_sql = (
+        "{{ config(materialized='table', schema='analytics_dw') }}\n"
+        "select 20250101 as date_sk, date '2025-01-01' as full_date, 'manual' as note\n"
+    )
+    ok = client.put("/api/models/marts/dim_date", json={"sql": custom_sql})
+    assert ok.status_code == 200, ok.get_json()
+    assert "note" in ok.get_json()["columns"]

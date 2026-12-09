@@ -1,9 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { extractApiError, modelsApi, type DimLookup, type ModelSummary } from '@/api/v2'
+import {
+  extractApiError,
+  modelsApi,
+  type DimLookup,
+  type JoinSpec,
+  type ModelSummary,
+  type StagingTableOverride,
+} from '@/api/v2'
+import FactLookupEditor from '@/components/FactLookupEditor.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import ModelBlueprint from '@/components/ModelBlueprint.vue'
+import MultiJoinEditor from '@/components/MultiJoinEditor.vue'
+import StagingOverrides from '@/components/StagingOverrides.vue'
 import { useStudioStore } from '@/stores/studio'
 
 const router = useRouter()
@@ -16,9 +26,13 @@ const errorMsg = ref('')
 const successMsg = ref('')
 const previewSql = ref('')
 const previewTitle = ref('Xem trước SQL')
+const previewTarget = ref<{ layer: 'staging' | 'marts'; name: string } | null>(null)
+const editingSql = ref(false)
+const editedSql = ref('')
 
 // --- Tab A: Bulk Staging ---
 const selectedSourceTables = ref<string[]>([])
+const stagingOverrides = ref<Record<string, StagingTableOverride>>({})
 const normalizeSnake = ref(true)
 const addPkTests = ref(true)
 const autoDedup = ref(false)
@@ -33,12 +47,7 @@ const dimName = ref('')
 const dimBk = ref('')
 const dimExtraBks = ref<string[]>([])
 const dimAttrs = ref<string[]>([])
-const dimJoinModel = ref('')
-const dimJoinLeft = ref('')
-const dimJoinRight = ref('')
-const dimJoinConstCol = ref('')
-const dimJoinConstVal = ref('')
-const dimJoinAttrs = ref<string[]>([])
+const dimJoins = ref<JoinSpec[]>([])
 const dimUnknownRow = ref(true)
 
 // --- Tab C: Fact ---
@@ -47,9 +56,7 @@ const fctName = ref('')
 const fctGrain = ref('')
 const fctExtraGrains = ref<string[]>([])
 const fctMeasures = ref<string[]>([])
-const fctJoinModel = ref('')
-const fctJoinLeft = ref('')
-const fctJoinRight = ref('')
+const fctJoins = ref<JoinSpec[]>([])
 const fctEventDate = ref('')
 const fctEventDateSource = ref<'base' | 'sec'>('base')
 const fctLookups = ref<DimLookup[]>([])
@@ -64,9 +71,10 @@ const dimModels = computed(() => studio.models.filter((m) => m.kind === 'dimensi
 const factModels = computed(() => studio.models.filter((m) => m.kind === 'fact'))
 
 const dimBaseCols = computed(() => stagingModels.value.find((m) => m.name === dimStaging.value)?.columns || [])
-const dimJoinCols = computed(() => stagingModels.value.find((m) => m.name === dimJoinModel.value)?.columns || [])
 const fctBaseCols = computed(() => stagingModels.value.find((m) => m.name === fctStaging.value)?.columns || [])
-const fctJoinCols = computed(() => stagingModels.value.find((m) => m.name === fctJoinModel.value)?.columns || [])
+const fctFirstJoinCols = computed(
+  () => stagingModels.value.find((m) => m.name === fctJoins.value[0]?.model)?.columns || [],
+)
 
 watch(
   () => studio.tables,
@@ -94,21 +102,8 @@ watch(dimStaging, (name) => {
   const pk = m.columns.find((c) => c === 'id' || c.endsWith('_id')) || m.columns[0] || ''
   dimBk.value = pk
   dimExtraBks.value = []
+  dimJoins.value = []
   dimAttrs.value = m.columns.filter((c) => c !== pk)
-})
-
-watch(dimJoinModel, (name) => {
-  const m = stagingModels.value.find((x) => x.name === name)
-  if (!m) {
-    dimJoinLeft.value = ''
-    dimJoinRight.value = ''
-    dimJoinAttrs.value = []
-    return
-  }
-  const common = dimBaseCols.value.find((c) => m.columns.includes(c) && c.endsWith('_id')) || ''
-  dimJoinLeft.value = common
-  dimJoinRight.value = common
-  dimJoinAttrs.value = m.columns.filter((c) => c !== common && !c.endsWith('_at'))
 })
 
 watch(fctStaging, async (name) => {
@@ -123,6 +118,7 @@ watch(fctStaging, async (name) => {
   const isCombo = !exactPk && /(_code|_id|_no)$/.test(c0) && /(_no|_seq|_line|_item)$/.test(c1)
   fctGrain.value = exactPk || c0
   fctExtraGrains.value = isCombo ? [c1] : []
+  fctJoins.value = []
   const grainSet = new Set([fctGrain.value, ...fctExtraGrains.value])
   fctMeasures.value = m.columns.filter(
     (c) =>
@@ -139,24 +135,20 @@ watch(fctStaging, async (name) => {
   await refreshSuggestedJoins()
 })
 
-watch(fctJoinModel, async (name) => {
-  const m = stagingModels.value.find((x) => x.name === name)
-  if (!m) {
-    fctJoinLeft.value = ''
-    fctJoinRight.value = ''
+watch(
+  () => fctJoins.value[0]?.model,
+  async (secModel) => {
+    if (secModel) {
+      const secCols = stagingModels.value.find((x) => x.name === secModel)?.columns || []
+      const secDate = secCols.find((c) => c.endsWith('_date'))
+      if (secDate) {
+        fctEventDate.value = secDate
+        fctEventDateSource.value = 'sec'
+      }
+    }
     await refreshSuggestedJoins()
-    return
-  }
-  const common = fctBaseCols.value.find((c) => m.columns.includes(c) && c.endsWith('_id')) || ''
-  fctJoinLeft.value = common
-  fctJoinRight.value = common
-  const secDate = m.columns.find((c) => c.endsWith('_date'))
-  if (secDate) {
-    fctEventDate.value = secDate
-    fctEventDateSource.value = 'sec'
-  }
-  await refreshSuggestedJoins()
-})
+  },
+)
 
 function normalizeModelInput(kind: 'dim' | 'fct') {
   if (kind === 'dim' && dimName.value.trim()) {
@@ -180,10 +172,22 @@ async function handleBulkStaging() {
   successMsg.value = ''
   busy.value = true
   try {
+    const tablesPayload = selectedSourceTables.value.map((tname) => {
+      const ov = stagingOverrides.value[tname]
+      if (!ov) return tname
+      return {
+        name: tname,
+        pk_columns: ov.pk_columns,
+        dedup_keys: autoDedup.value ? ov.dedup_keys : [],
+        dedup_order_by: ov.dedup_order_by,
+        soft_delete_column: ov.soft_delete_column,
+        where_clause: ov.where_clause,
+      }
+    })
     const { data } = await modelsApi.bulkStaging({
       source_schema: studio.activeSchema,
       source_name: stgSourceName.value || 'raw',
-      tables: selectedSourceTables.value,
+      tables: tablesPayload,
       materialized: stgMaterialized.value,
       normalize_snake_case: normalizeSnake.value,
       add_pk_tests: addPkTests.value,
@@ -196,6 +200,8 @@ async function handleBulkStaging() {
     if (first) {
       previewTitle.value = first.model_name
       previewSql.value = first.sql
+      previewTarget.value = { layer: 'staging', name: first.model_name }
+      editingSql.value = false
     }
     successMsg.value = `Đã tạo ${data.count} bảng Staging chuẩn dbt (kèm _sources.yml & kiểm tra khóa chính).`
   } catch (err) {
@@ -207,24 +213,12 @@ async function handleBulkStaging() {
 
 function dimPayload() {
   normalizeModelInput('dim')
-  const joins = dimJoinModel.value
-    ? [
-        {
-          model: dimJoinModel.value,
-          left_col: dimJoinLeft.value,
-          right_col: dimJoinRight.value,
-          attributes: dimJoinAttrs.value,
-          constant_col: dimJoinConstCol.value,
-          constant_value: dimJoinConstVal.value,
-        },
-      ]
-    : []
   return {
     name: dimName.value,
     staging_model: dimStaging.value,
     business_keys: dimAllBks.value,
     attributes: dimAttrs.value.filter((c) => !dimAllBks.value.includes(c)),
-    joins,
+    joins: dimJoins.value.filter((j) => j.model && j.left_col && j.right_col),
     include_unknown_row: dimUnknownRow.value,
   }
 }
@@ -237,8 +231,10 @@ async function handleDimAction(save: boolean) {
     const { data } = save ? await modelsApi.saveDimension(dimPayload()) : await modelsApi.previewDimension(dimPayload())
     previewTitle.value = data.model_name
     previewSql.value = data.sql
+    editingSql.value = false
     if (!save) previewTab.value = 'sql'
     if (save) {
+      previewTarget.value = { layer: 'marts', name: data.model_name }
       await studio.refreshModels()
       successMsg.value = `Đã lưu Dimension '${data.model_name}'.`
     }
@@ -257,6 +253,8 @@ async function handleCreateDimDate() {
     const { data } = await modelsApi.createDimDate({ start_date: '2023-01-01', end_date: '2026-12-31' })
     previewTitle.value = data.model_name
     previewSql.value = data.sql
+    previewTarget.value = { layer: 'marts', name: data.model_name }
+    editingSql.value = false
     await studio.refreshModels()
     successMsg.value = 'Đã tạo sẵn bảng chiều thời gian dim_date (2023–2026).'
   } catch (err) {
@@ -269,15 +267,11 @@ async function handleCreateDimDate() {
 async function refreshSuggestedJoins() {
   if (!fctStaging.value) return
   try {
-    const { data } = await modelsApi.suggestJoins(fctStaging.value, fctJoinModel.value)
+    const { data } = await modelsApi.suggestJoins(fctStaging.value, fctJoins.value[0]?.model || '')
     fctLookups.value = data.suggestions
   } catch {
     // Ignore when no dims exist yet.
   }
-}
-
-function removeLookup(idx: number) {
-  fctLookups.value.splice(idx, 1)
 }
 
 function addManualLookup() {
@@ -289,8 +283,10 @@ function addManualLookup() {
     dim_model: firstDim.name,
     dim_key: bk,
     dim_sk: sk,
-    fact_fk: bk,
+    fact_fk: fctBaseCols.value.includes(bk) ? bk : fctBaseCols.value[0] || '',
     fk_source: 'base',
+    constant_col: '',
+    constant_value: '',
   })
 }
 
@@ -301,9 +297,7 @@ function factPayload() {
     staging_model: fctStaging.value,
     grain_columns: fctAllGrains.value,
     measures: fctMeasures.value,
-    join_model: fctJoinModel.value,
-    join_left_col: fctJoinLeft.value,
-    join_right_col: fctJoinRight.value,
+    joins: fctJoins.value.filter((j) => j.model && j.left_col && j.right_col),
     event_date_column: fctEventDate.value,
     event_date_source: fctEventDateSource.value,
     dim_lookups: fctLookups.value,
@@ -320,8 +314,10 @@ async function handleFactAction(save: boolean) {
     const { data } = save ? await modelsApi.saveFact(factPayload()) : await modelsApi.previewFact(factPayload())
     previewTitle.value = data.model_name
     previewSql.value = data.sql
+    editingSql.value = false
     if (!save) previewTab.value = 'sql'
     if (save) {
+      previewTarget.value = { layer: 'marts', name: data.model_name }
       await studio.refreshModels()
       successMsg.value = `Đã lưu Fact '${data.model_name}'.`
     }
@@ -338,9 +334,38 @@ async function inspectExistingModel(m: ModelSummary) {
     const { data } = await modelsApi.get(m.layer, m.name)
     previewTitle.value = `${data.name} (${data.path})`
     previewSql.value = data.sql
+    previewTarget.value = { layer: m.layer, name: m.name }
+    editingSql.value = false
     previewTab.value = 'sql'
   } catch (err) {
     errorMsg.value = extractApiError(err)
+  }
+}
+
+function startManualSqlEdit() {
+  editedSql.value = previewSql.value
+  editingSql.value = true
+}
+
+async function saveManualSqlEdit() {
+  if (!previewTarget.value) return
+  errorMsg.value = ''
+  successMsg.value = ''
+  busy.value = true
+  try {
+    const { data } = await modelsApi.updateSql(
+      previewTarget.value.layer,
+      previewTarget.value.name,
+      editedSql.value,
+    )
+    previewSql.value = data.sql
+    editingSql.value = false
+    await studio.refreshModels()
+    successMsg.value = `Đã lưu chỉnh sửa SQL thủ công cho '${data.name}' (SQLGlot hợp lệ).`
+  } catch (err) {
+    errorMsg.value = extractApiError(err)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -506,6 +531,11 @@ onMounted(async () => {
                 </select>
               </div>
             </div>
+            <StagingOverrides
+              v-model:overrides="stagingOverrides"
+              :schema="studio.activeSchema"
+              :selected-tables="selectedSourceTables"
+            />
           </details>
 
           <button
@@ -582,7 +612,7 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Khóa ghép (Composite Key), nối bảng phụ / Polymorphic &amp; Unknown (-1)</summary>
+              <summary>Nâng cao: Khóa ghép (Composite Key), nối nhiều bảng phụ &amp; Unknown (-1)</summary>
               <div v-if="dimBaseCols.length > 1" class="field">
                 <span class="field-heading">Thêm cột khóa ghép (nếu bảng không có 1 ID duy nhất)</span>
                 <div class="chip-grid">
@@ -592,51 +622,14 @@ onMounted(async () => {
                   </label>
                 </div>
               </div>
-              <div class="field">
-                <label for="dim-join-tbl">Nối thêm bảng Staging phụ</label>
-                <select id="dim-join-tbl" v-model="dimJoinModel" name="dim_join_model">
-                  <option value="">Không nối bảng phụ</option>
-                  <option v-for="m in stagingModels.filter((x) => x.name !== dimStaging)" :key="m.name" :value="m.name">
-                    {{ m.name }}
-                  </option>
-                </select>
-              </div>
-              <div v-if="dimJoinModel" class="grid-2">
-                <div class="field">
-                  <label for="dim-join-l">Cột nối bảng chính</label>
-                  <select id="dim-join-l" v-model="dimJoinLeft" name="dim_join_left">
-                    <option v-for="c in dimBaseCols" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="dim-join-r">Cột nối bảng phụ</label>
-                  <select id="dim-join-r" v-model="dimJoinRight" name="dim_join_right">
-                    <option v-for="c in dimJoinCols" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                </div>
-              </div>
-              <div v-if="dimJoinModel" class="grid-2">
-                <div class="field">
-                  <label for="dim-jcc">Điều kiện hằng số / Polymorphic (cột)</label>
-                  <select id="dim-jcc" v-model="dimJoinConstCol" name="dim_join_const_col">
-                    <option value="">Không lọc hằng số</option>
-                    <option v-for="c in dimBaseCols" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                </div>
-                <div v-if="dimJoinConstCol" class="field">
-                  <label for="dim-jcv">Giá trị hằng số</label>
-                  <input id="dim-jcv" v-model="dimJoinConstVal" name="dim_join_const_val" type="text" placeholder="VD: User" />
-                </div>
-              </div>
-              <div v-if="dimJoinModel && dimJoinCols.length > 0" class="field">
-                <span class="field-heading">Cột lấy thêm từ bảng phụ</span>
-                <div class="chip-grid">
-                  <label v-for="c in dimJoinCols" :key="c" :for="`dim-jattr-${c}`" class="chip-check">
-                    <input :id="`dim-jattr-${c}`" v-model="dimJoinAttrs" :name="`dim_jattr_${c}`" type="checkbox" :value="c" />
-                    <span>{{ c }}</span>
-                  </label>
-                </div>
-              </div>
+              <MultiJoinEditor
+                v-model:joins="dimJoins"
+                :base-model="dimStaging"
+                :base-cols="dimBaseCols"
+                :staging-models="stagingModels"
+                :show-attributes="true"
+                id-prefix="dim"
+              />
               <label for="dim-opt-unk" class="toggle-line">
                 <input id="dim-opt-unk" v-model="dimUnknownRow" name="dim_unknown_row" type="checkbox" />
                 <span>Thêm dòng mặc định <code>Unknown (-1)</code> để khớp các dòng Fact mồ côi</span>
@@ -728,25 +721,17 @@ onMounted(async () => {
                   </button>
                 </div>
               </div>
-              <div v-if="fctLookups.length > 0" class="lookup-list">
-                <div v-for="(lk, idx) in fctLookups" :key="idx" class="lookup-row">
-                  <div class="row-actions">
-                    <span class="badge badge-success">{{ lk.dim_model }}</span>
-                    <span class="muted">
-                      {{ lk.fk_source === 'sec' ? 'bảng phụ' : 'bảng chính' }}.<code>{{ lk.fact_fk }}</code> = <code>{{ lk.dim_key }}</code>
-                    </span>
-                    <span v-if="lk.constant_col && lk.constant_value" class="badge badge-accent">
-                      Polymorphic: {{ lk.constant_col }} = '{{ lk.constant_value }}'
-                    </span>
-                  </div>
-                  <button type="button" class="btn btn-sm btn-danger" @click="removeLookup(idx)">Bỏ</button>
-                </div>
-              </div>
-              <p v-else class="muted">Chưa có liên kết Dimension (bấm "Tự gợi ý nối Dim" — hỗ trợ cả bảng Polymorphic).</p>
+              <FactLookupEditor
+                v-model:lookups="fctLookups"
+                :dim-models="dimModels"
+                :base-cols="fctBaseCols"
+                :staging-models="stagingModels"
+                :sec-joins="fctJoins"
+              />
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Grain ghép nhiều cột, nối Staging phụ, bảo toàn Orphan (-1) &amp; WHERE</summary>
+              <summary>Nâng cao: Grain ghép nhiều cột, nối nhiều Staging phụ, Orphan (-1) &amp; WHERE</summary>
               <div v-if="fctBaseCols.length > 1" class="field">
                 <span class="field-heading">Thêm cột Grain ghép (Composite Grain, VD: invoice_code + line_no)</span>
                 <div class="chip-grid">
@@ -760,44 +745,29 @@ onMounted(async () => {
                 <input id="fct-opt-orphan" v-model="fctCoalesceUnknown" name="fct_coalesce_unknown" type="checkbox" />
                 <span>Bảo toàn dòng thiếu khóa Dimension (<code>COALESCE(sk, '-1')</code>, không làm rơi giao dịch)</span>
               </label>
-              <div class="field">
-                <label for="fct-join-tbl">Bảng Staging phụ (cung cấp thêm khóa nối / ngày đơn)</label>
-                <select id="fct-join-tbl" v-model="fctJoinModel" name="fct_join_model">
-                  <option value="">Không nối bảng phụ</option>
-                  <option v-for="m in stagingModels.filter((x) => x.name !== fctStaging)" :key="m.name" :value="m.name">
-                    {{ m.name }}
-                  </option>
-                </select>
-              </div>
-              <div v-if="fctJoinModel" class="grid-2">
-                <div class="field">
-                  <label for="fct-jl">Cột nối bảng chính</label>
-                  <select id="fct-jl" v-model="fctJoinLeft" name="fct_join_left">
-                    <option v-for="c in fctBaseCols" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="fct-jr">Cột nối bảng phụ</label>
-                  <select id="fct-jr" v-model="fctJoinRight" name="fct_join_right">
-                    <option v-for="c in fctJoinCols" :key="c" :value="c">{{ c }}</option>
-                  </select>
-                </div>
-              </div>
+              <MultiJoinEditor
+                v-model:joins="fctJoins"
+                :base-model="fctStaging"
+                :base-cols="fctBaseCols"
+                :staging-models="stagingModels"
+                :show-attributes="false"
+                id-prefix="fct"
+              />
               <div class="grid-2">
                 <div class="field">
                   <label for="fct-ed">Cột ngày sự kiện</label>
                   <select id="fct-ed" v-model="fctEventDate" name="fct_event_date">
                     <option value="">Không chọn</option>
-                    <option v-for="c in (fctEventDateSource === 'sec' ? fctJoinCols : fctBaseCols)" :key="c" :value="c">
+                    <option v-for="c in (fctEventDateSource === 'sec' ? fctFirstJoinCols : fctBaseCols)" :key="c" :value="c">
                       {{ c }}
                     </option>
                   </select>
                 </div>
-                <div v-if="fctJoinModel" class="field">
+                <div v-if="fctJoins.length > 0" class="field">
                   <label for="fct-ed-src">Nguồn cột ngày</label>
                   <select id="fct-ed-src" v-model="fctEventDateSource" name="fct_event_date_src">
                     <option value="base">Từ bảng chính</option>
-                    <option value="sec">Từ bảng phụ</option>
+                    <option value="sec">Từ bảng phụ #1</option>
                   </select>
                 </div>
               </div>
@@ -855,7 +825,6 @@ onMounted(async () => {
                 Mã SQL dbt
               </button>
             </div>
-            <span v-if="previewTab === 'sql' && previewSql" class="muted">{{ previewTitle }}</span>
           </div>
 
           <ModelBlueprint
@@ -872,26 +841,44 @@ onMounted(async () => {
             :dim-staging="dimStaging"
             :dim-bks="dimAllBks"
             :dim-attrs="dimAttrs"
-            :dim-join-model="dimJoinModel"
-            :dim-join-left="dimJoinLeft"
-            :dim-join-right="dimJoinRight"
-            :dim-join-attrs="dimJoinAttrs"
+            :dim-joins="dimJoins"
             :dim-unknown-row="dimUnknownRow"
             :fct-name="fctName"
             :fct-staging="fctStaging"
             :fct-grains="fctAllGrains"
             :fct-measures="fctMeasures"
-            :fct-join-model="fctJoinModel"
-            :fct-join-left="fctJoinLeft"
-            :fct-join-right="fctJoinRight"
+            :fct-joins="fctJoins"
             :fct-event-date="fctEventDate"
             :fct-lookups="fctLookups"
             :fct-coalesce-unknown="fctCoalesceUnknown"
           />
 
           <template v-else>
-            <pre v-if="previewSql" class="sql-box">{{ previewSql }}</pre>
-            <p v-else class="muted">Bấm "Xem trước SQL", "Lưu" hoặc chọn 1 mô hình bên dưới để xem mã SQL chuẩn dbt.</p>
+            <div v-if="previewSql" class="sql-toolbar">
+              <span class="muted">{{ previewTitle }}</span>
+              <div v-if="previewTarget" class="row-actions">
+                <button v-if="!editingSql" type="button" class="btn btn-sm" @click="startManualSqlEdit">
+                  ✏️ Sửa SQL thủ công
+                </button>
+                <template v-else>
+                  <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="saveManualSqlEdit">
+                    Lưu SQL thủ công
+                  </button>
+                  <button type="button" class="btn btn-sm" @click="editingSql = false">Hủy</button>
+                </template>
+              </div>
+            </div>
+            <textarea
+              v-if="editingSql"
+              id="manual-sql-editor"
+              v-model="editedSql"
+              name="manual_sql_editor"
+              aria-label="Trình chỉnh sửa SQL thủ công"
+              class="sql-box sql-textarea"
+              rows="18"
+            />
+            <pre v-else-if="previewSql" class="sql-box">{{ previewSql }}</pre>
+            <p v-else class="muted">Bấm "Xem trước SQL", "Lưu" hoặc chọn 1 mô hình bên dưới để xem hoặc sửa mã SQL chuẩn dbt.</p>
           </template>
         </div>
 
@@ -1185,6 +1172,20 @@ onMounted(async () => {
   margin-left: auto;
   white-space: nowrap;
   flex-shrink: 0;
+}
+.sql-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.sql-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 300px;
+  border: 1px solid var(--accent);
 }
 .field-heading {
   font-size: 13px;

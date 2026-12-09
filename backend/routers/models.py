@@ -67,6 +67,41 @@ def get_model(layer: str, name: str):
         return jsonify({"error": str(exc)}), 400
 
 
+@bp.put("/<layer>/<name>")
+def update_model_sql(layer: str, name: str):
+    """Allow manual SQL editing for edge cases, validated through SQLGlot before saving."""
+    if layer not in ("staging", "marts"):
+        return jsonify({"error": "Layer không hợp lệ (chỉ hỗ trợ staging hoặc marts)."}), 400
+    data: dict[str, Any] = request.get_json(silent=True) or {}
+    sql_text = str(data.get("sql") or "")
+    if not sql_text.strip():
+        return jsonify({"error": "Nội dung SQL không được để trống."}), 400
+    try:
+        validate_identifier(name, "model")
+        target = safe_resolve_path(get_dbt_project_dir() / "models", f"{layer}/{name}.sql")
+        if not target.exists():
+            return jsonify({"error": f"Không tìm thấy model '{name}' để cập nhật."}), 404
+        db_type = _active_db_type()
+        check = validate_sql(sql_text, db_type)
+        if not check["valid"]:
+            return jsonify({"error": f"Cú pháp SQL chưa hợp lệ ({db_type}): {check['error']}"}), 400
+        normalized_sql = sql_text.rstrip() + "\n"
+        target.write_text(normalized_sql, encoding="utf-8")
+        return jsonify(
+            {
+                "success": True,
+                "name": name,
+                "layer": layer,
+                "path": f"models/{layer}/{name}.sql",
+                "sql": normalized_sql,
+                "columns": check["output_columns"],
+                "validation": check,
+            }
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @bp.delete("/<layer>/<name>")
 def delete_model(layer: str, name: str):
     if layer not in ("staging", "marts"):
