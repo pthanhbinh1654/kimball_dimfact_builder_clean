@@ -152,6 +152,7 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
                 "columns": check["output_columns"],
                 "sql_valid": check["valid"],
             }
+            ref_keys = _extract_ref_join_keys(sql_text, db_type)
             for sname, tname in sources:
                 sid = f"source:{sname}.{tname}"
                 if sid not in nodes:
@@ -162,10 +163,10 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
                         "layer": "source",
                         "columns": [],
                     }
-                edges.append({"from": sid, "to": nid})
+                edges.append({"from": sid, "to": nid, "keys": []})
             for ref_name in refs:
                 rid = f"model:{ref_name}"
-                edges.append({"from": rid, "to": nid})
+                edges.append({"from": rid, "to": nid, "keys": ref_keys.get(ref_name, [])})
 
     layer_counts = {"source": 0, "staging": 0, "dimension": 0, "fact": 0}
     for n in nodes.values():
@@ -178,6 +179,47 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
         "edges": edges,
         "summary": layer_counts,
     }
+
+
+def _extract_ref_join_keys(sql: str, db_type: str) -> dict[str, list[str]]:
+    """Map referenced model names to join key expressions extracted from SQLGlot AST."""
+    dialect = get_dialect(db_type).sqlglot_dialect
+    ast_sql = prepare_sql_for_ast(sql)
+    try:
+        parsed = sqlglot.parse_one(ast_sql, read=dialect)
+    except Exception:
+        return {}
+
+    cte_to_ref: dict[str, str] = {}
+    with_clause = parsed.args.get("with_")
+    if with_clause:
+        for cte in with_clause.expressions:
+            cte_name = cte.alias_or_name
+            for tbl in cte.find_all(exp.Table):
+                if tbl.db == "__ref__" and tbl.name:
+                    cte_to_ref[cte_name] = tbl.name
+                    break
+
+    by_ref: dict[str, list[str]] = {}
+    for join in parsed.find_all(exp.Join):
+        target = join.this
+        tname = target.name if isinstance(target, exp.Table) else ""
+        ref_model = cte_to_ref.get(tname) or (tname if isinstance(target, exp.Table) and target.db == "__ref__" else "")
+        if not ref_model:
+            continue
+        on_clause = join.args.get("on")
+        if not on_clause:
+            continue
+        pairs: list[str] = []
+        for eq in on_clause.find_all(exp.EQ):
+            left, right = eq.this, eq.expression
+            if isinstance(left, exp.Column) and isinstance(right, exp.Column):
+                pairs.append(f"{left.name} = {right.name}")
+            elif isinstance(left, exp.Column) and isinstance(right, exp.Literal):
+                pairs.append(f"{left.name}='{right.name}'")
+        if pairs:
+            by_ref.setdefault(ref_model, []).append(" & ".join(pairs))
+    return by_ref
 
 
 def _infer_mart_kind(model_name: str) -> str:

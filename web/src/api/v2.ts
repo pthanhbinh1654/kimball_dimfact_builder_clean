@@ -178,9 +178,15 @@ export interface LineageNode {
   sql_valid?: boolean
 }
 
+export interface LineageEdge {
+  from: string
+  to: string
+  keys?: string[]
+}
+
 export interface LineageGraph {
   nodes: LineageNode[]
-  edges: Array<{ from: string; to: string }>
+  edges: LineageEdge[]
   summary: { source: number; staging: number; dimension: number; fact: number }
 }
 
