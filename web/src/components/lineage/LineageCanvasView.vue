@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import dagre from '@dagrejs/dagre'
 import {
   Background,
   Controls,
@@ -17,9 +18,13 @@ import {
 } from '@xyflow/vue'
 import '@xyflow/vue/style.css'
 import type { LineageEdge, LineageNode } from '@/api/v2'
-import TableNodeCard, { type TableFlowNode, type TableNodeData } from '@/components/lineage/TableNodeCard.vue'
+import TableNodeCard, {
+  type RelationRole,
+  type TableFlowNode,
+  type TableNodeData,
+} from '@/components/lineage/TableNodeCard.vue'
 
-type LayoutPreset = 'dag' | 'star' | 'erd' | 'grid'
+type LayoutPreset = 'erd' | 'star' | 'dag' | 'grid'
 type EdgeStyle = 'default' | 'smoothstep' | 'straight'
 
 const props = defineProps<{
@@ -36,11 +41,14 @@ const emit = defineEmits<{
 const { fitView } = setupVueFlow()
 
 const layoutPreset = ref<LayoutPreset>('erd')
+const direction = ref<'LR' | 'TB'>('LR')
 const edgeStyle = ref<EdgeStyle>('smoothstep')
 const focusFactId = ref('')
 const isolateSelected = ref(false)
 const snapToGrid = ref(true)
 const expandAllCols = ref(true)
+const isFullscreen = ref(false)
+const hoveredId = ref<string | null>(null)
 const searchQuery = ref('')
 const expandedMap = ref<Record<string, boolean>>({})
 const savedPositions = ref<Record<string, { x: number; y: number }>>({})
@@ -48,7 +56,7 @@ const colorMode = ref<ColorMode>('light')
 
 const visibleLayers = ref<Record<LineageNode['layer'], boolean>>({
   source: false,
-  staging: true,
+  staging: false,
   dimension: true,
   fact: true,
 })
@@ -74,8 +82,54 @@ watch(
   { immediate: true },
 )
 
+// Active node for Input (Upstream) vs Output (Downstream) directional tracing
+const activeFocusId = computed(() => props.selectedId || hoveredId.value)
+
+const flowTrace = computed(() => {
+  const up = new Set<string>()
+  const down = new Set<string>()
+  const focus = activeFocusId.value
+  if (!focus) return { up, down }
+
+  const walk = (dir: 'up' | 'down', targetSet: Set<string>) => {
+    const stack = [focus]
+    while (stack.length) {
+      const cur = stack.pop()!
+      for (const e of props.edges) {
+        const next = dir === 'up' ? (e.to === cur ? e.from : null) : e.from === cur ? e.to : null
+        if (next && next !== focus && !targetSet.has(next)) {
+          targetSet.add(next)
+          stack.push(next)
+        }
+      }
+    }
+  }
+  walk('up', up)
+  walk('down', down)
+  return { up, down }
+})
+
+const degreeMap = computed(() => {
+  const inCnt = new Map<string, number>()
+  const outCnt = new Map<string, number>()
+  for (const e of props.edges) {
+    outCnt.set(e.from, (outCnt.get(e.from) || 0) + 1)
+    inCnt.set(e.to, (inCnt.get(e.to) || 0) + 1)
+  }
+  return { inCnt, outCnt }
+})
+
+const NODE_W = 256
+function estimateNodeHeight(n: LineageNode): number {
+  const isExp = expandedMap.value[n.id] ?? expandAllCols.value
+  if (!isExp || n.columns.length === 0) return 76
+  const shown = Math.min(7, n.columns.length)
+  const extraMore = n.columns.length > 7 ? 20 : 0
+  return 78 + shown * 22 + extraMore
+}
+
 function storageKey(): string {
-  return `dimfact_v2_canvas_pos_${layoutPreset.value}_${layoutPreset.value === 'star' ? focusFactId.value : 'all'}`
+  return `dimfact_v2_xypos_${layoutPreset.value}_${direction.value}_${layoutPreset.value === 'star' ? focusFactId.value : 'all'}`
 }
 
 function loadSavedPositions() {
@@ -93,6 +147,15 @@ function persistPositions() {
   } catch {
     // Ignore storage quota issues.
   }
+}
+
+function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value
+  nextTick(() => {
+    setTimeout(() => {
+      fitView({ duration: 260, padding: 0.14 })
+    }, 50)
+  })
 }
 
 function switchPreset(preset: LayoutPreset) {
@@ -115,7 +178,13 @@ function switchPreset(preset: LayoutPreset) {
   rebuildGraph(true)
 }
 
-function resetPositions() {
+function toggleDirection() {
+  direction.value = direction.value === 'LR' ? 'TB' : 'LR'
+  loadSavedPositions()
+  rebuildGraph(true)
+}
+
+function autoPackNoOverlap() {
   savedPositions.value = {}
   localStorage.removeItem(storageKey())
   rebuildGraph(true)
@@ -124,11 +193,15 @@ function resetPositions() {
 function toggleNodeExpand(id: string) {
   const cur = expandedMap.value[id] ?? expandAllCols.value
   expandedMap.value = { ...expandedMap.value, [id]: !cur }
+  // Clear auto-conflict by running overlap guard cleanly
+  if (Object.keys(savedPositions.value).length === 0) {
+    rebuildGraph(false)
+  }
 }
 
 function focusSingleNode(id: string) {
   emit('select', id)
-  fitView({ nodes: [{ id }], duration: 280, padding: 0.45 })
+  fitView({ nodes: [{ id }], duration: 260, padding: 0.42 })
 }
 
 function jumpSearch() {
@@ -143,15 +216,16 @@ function jumpSearch() {
 }
 
 function activeColsFor(nodeId: string): string[] {
-  if (!props.selectedId) return []
+  const focus = activeFocusId.value
+  if (!focus) return []
+  const allowed = new Set([focus, ...flowTrace.value.up, ...flowTrace.value.down])
   const cols: string[] = []
   for (const e of props.edges) {
     if (e.from !== nodeId && e.to !== nodeId) continue
-    if (!props.relatedIds.has(e.from) || !props.relatedIds.has(e.to)) continue
+    if (!allowed.has(e.from) || !allowed.has(e.to)) continue
     for (const k of e.keys || []) {
       for (const part of k.split('&')) {
-        const eq = part.split('=')
-        for (const side of eq) {
+        for (const side of part.split('=')) {
           const clean = side.trim().replace(/^['"]|['"]$/g, '')
           if (clean) cols.push(clean)
         }
@@ -163,7 +237,6 @@ function activeColsFor(nodeId: string): string[] {
 
 function computeVisibleLineageNodes(): LineageNode[] {
   let list = props.nodes.filter((n) => visibleLayers.value[n.layer])
-
   if (layoutPreset.value === 'star' && focusFactId.value) {
     const allowed = new Set<string>([focusFactId.value])
     for (const e of props.edges) {
@@ -171,79 +244,139 @@ function computeVisibleLineageNodes(): LineageNode[] {
     }
     list = list.filter((n) => allowed.has(n.id))
   }
-
   if (isolateSelected.value && props.selectedId) {
     list = list.filter((n) => props.relatedIds.has(n.id))
   }
-
   return list
 }
 
-function computeAutoPositions(list: LineageNode[]): Record<string, { x: number; y: number }> {
+function resolveOverlaps(
+  positions: Record<string, { x: number; y: number }>,
+  list: LineageNode[],
+  pad = 28,
+): Record<string, { x: number; y: number }> {
+  const rects = list.map((n) => {
+    const p = positions[n.id] || { x: 0, y: 0 }
+    return { id: n.id, x: p.x, y: p.y, w: NODE_W, h: estimateNodeHeight(n) }
+  })
+  for (let iter = 0; iter < 18; iter++) {
+    let moved = false
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i]!
+        const b = rects[j]!
+        const ox = Math.min(a.x + a.w + pad, b.x + b.w + pad) - Math.max(a.x, b.x)
+        const oy = Math.min(a.y + a.h + pad, b.y + b.h + pad) - Math.max(a.y, b.y)
+        if (ox > 0 && oy > 0) {
+          moved = true
+          if (oy <= ox) {
+            const shift = Math.ceil(oy / 2) + 2
+            if (a.y <= b.y) {
+              a.y -= shift
+              b.y += shift
+            } else {
+              a.y += shift
+              b.y -= shift
+            }
+          } else {
+            const shift = Math.ceil(ox / 2) + 2
+            if (a.x <= b.x) {
+              a.x -= shift
+              b.x += shift
+            } else {
+              a.x += shift
+              b.x -= shift
+            }
+          }
+        }
+      }
+    }
+    if (!moved) break
+  }
   const out: Record<string, { x: number; y: number }> = {}
-  const colW = 340
-  const estHeight = (n: LineageNode) => {
-    const exp = expandedMap.value[n.id] ?? expandAllCols.value
-    if (!exp || n.columns.length === 0) return 96
-    return Math.min(290, 56 + n.columns.length * 24)
+  for (const r of rects) out[r.id] = { x: Math.round(r.x), y: Math.round(r.y) }
+  return out
+}
+
+function computeSmartPositions(list: LineageNode[]): Record<string, { x: number; y: number }> {
+  const visibleIds = new Set(list.map((n) => n.id))
+
+  if (layoutPreset.value === 'grid') {
+    const cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(list.length))))
+    const sorted = list
+      .slice()
+      .sort((a, b) => a.layer.localeCompare(b.layer) || a.label.localeCompare(b.label))
+    const colY = new Array<number>(cols).fill(40)
+    const out: Record<string, { x: number; y: number }> = {}
+    sorted.forEach((n, i) => {
+      const c = i % cols
+      out[n.id] = { x: 40 + c * (NODE_W + 64), y: colY[c] || 40 }
+      colY[c] = (colY[c] || 40) + estimateNodeHeight(n) + 42
+    })
+    return resolveOverlaps(out, list, 30)
   }
 
   if (layoutPreset.value === 'star' && focusFactId.value) {
     const fact = list.find((n) => n.id === focusFactId.value)
     const stgs = list.filter((n) => n.layer === 'staging').sort((a, b) => a.label.localeCompare(b.label))
     const dims = list.filter((n) => n.layer === 'dimension').sort((a, b) => a.label.localeCompare(b.label))
-    const centerX = stgs.length > 0 ? 400 : 80
-    const centerY = 240
-    if (fact) out[fact.id] = { x: centerX, y: centerY }
+    const out: Record<string, { x: number; y: number }> = {}
 
-    // Staging inputs stacked cleanly on the left
-    stgs.forEach((s, i) => {
-      const offset = (i - (stgs.length - 1) / 2) * 240
-      out[s.id] = { x: 20, y: centerY + offset }
-    })
+    const leftH = stgs.reduce((s, n) => s + estimateNodeHeight(n) + 44, 0)
+    const rightH = dims.reduce((s, n) => s + estimateNodeHeight(n) + 44, 0)
+    const totalH = Math.max(leftH, rightH, 340)
+    const centerX = stgs.length > 0 ? NODE_W + 170 : 60
 
-    // Dimensions orbiting cleanly in an arc on the right/around Fact
-    dims.forEach((d, i) => {
-      const count = dims.length
-      if (count <= 4) {
-        const offset = (i - (count - 1) / 2) * 255
-        out[d.id] = { x: centerX + 410, y: centerY + offset }
-      } else {
-        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / count
-        out[d.id] = {
-          x: Math.round(centerX + Math.cos(angle) * 430),
-          y: Math.round(centerY + Math.sin(angle) * 320),
-        }
-      }
-    })
-    return out
+    if (fact) {
+      out[fact.id] = { x: centerX, y: Math.round((totalH - estimateNodeHeight(fact)) / 2) + 30 }
+    }
+    let ly = Math.round((totalH - leftH) / 2) + 30
+    for (const s of stgs) {
+      out[s.id] = { x: 30, y: ly }
+      ly += estimateNodeHeight(s) + 44
+    }
+    let ry = Math.round((totalH - rightH) / 2) + 30
+    for (const d of dims) {
+      out[d.id] = { x: centerX + NODE_W + 190, y: ry }
+      ry += estimateNodeHeight(d) + 44
+    }
+    return resolveOverlaps(out, list, 32)
   }
 
-  if (layoutPreset.value === 'grid') {
-    const cols = 4
-    list
-      .slice()
-      .sort((a, b) => a.layer.localeCompare(b.layer) || a.label.localeCompare(b.label))
-      .forEach((n, i) => {
-        const c = i % cols
-        const r = Math.floor(i / cols)
-        out[n.id] = { x: 30 + c * 310, y: 30 + r * 290 }
-      })
-    return out
-  }
-
-  // DAG or ERD layered left-to-right
-  const order: LineageNode['layer'][] = ['source', 'staging', 'dimension', 'fact']
-  const presentLayers = order.filter((l) => list.some((n) => n.layer === l))
-  presentLayers.forEach((layer, ci) => {
-    const items = list.filter((n) => n.layer === layer).sort((a, b) => a.label.localeCompare(b.label))
-    let y = 30
-    items.forEach((n) => {
-      out[n.id] = { x: 30 + ci * colW, y }
-      y += estHeight(n) + 26
-    })
+  // Dagre Sugiyama hierarchical layout (minimizes edge crossings + zero overlap!)
+  const g = new dagre.graphlib.Graph()
+  g.setDefaultEdgeLabel(() => ({}))
+  g.setGraph({
+    rankdir: direction.value,
+    align: 'UL',
+    nodesep: 46,
+    ranksep: direction.value === 'LR' ? 165 : 110,
+    edgesep: 28,
+    marginx: 40,
+    marginy: 40,
   })
-  return out
+
+  for (const n of list) {
+    g.setNode(n.id, { width: NODE_W, height: estimateNodeHeight(n) + 18 })
+  }
+  for (const e of props.edges) {
+    if (visibleIds.has(e.from) && visibleIds.has(e.to)) {
+      g.setEdge(e.from, e.to)
+    }
+  }
+  dagre.layout(g)
+
+  const out: Record<string, { x: number; y: number }> = {}
+  for (const n of list) {
+    const pt = g.node(n.id)
+    if (pt) {
+      out[n.id] = {
+        x: Math.round(pt.x - NODE_W / 2),
+        y: Math.round(pt.y - (estimateNodeHeight(n) + 18) / 2),
+      }
+    }
+  }
+  return resolveOverlaps(out, list, 30)
 }
 
 const flowNodes = ref<TableFlowNode[]>([])
@@ -251,32 +384,42 @@ const flowEdges = ref<Edge[]>([])
 
 function rebuildGraph(runFit = false) {
   const list = computeVisibleLineageNodes()
-  const autoPos = computeAutoPositions(list)
+  const autoPos = computeSmartPositions(list)
   const visibleIds = new Set(list.map((n) => n.id))
   const q = searchQuery.value.trim().toLowerCase()
+  const focus = activeFocusId.value
 
   flowNodes.value = list.map((n) => {
     const isExpanded = expandedMap.value[n.id] ?? expandAllCols.value
     const matchesSearch =
       !q || n.label.toLowerCase().includes(q) || n.columns.some((c) => c.toLowerCase().includes(q))
-    const isSelected = props.selectedId === n.id
-    const isHighlighted = props.selectedId !== null && props.relatedIds.has(n.id)
-    const isDimmed = (props.selectedId !== null && !isHighlighted) || (Boolean(q) && !matchesSearch)
+
+    let relationRole: RelationRole = 'none'
+    if (focus === n.id) relationRole = 'self'
+    else if (focus && flowTrace.value.up.has(n.id)) relationRole = 'upstream'
+    else if (focus && flowTrace.value.down.has(n.id)) relationRole = 'downstream'
+
+    const isDimmed = (focus !== null && relationRole === 'none') || (Boolean(q) && !matchesSearch)
     return {
       id: n.id,
       type: 'dbtable',
       position: savedPositions.value[n.id] || autoPos[n.id] || { x: 40, y: 40 },
-      sourcePosition: Position.Right,
-      targetPosition: Position.Left,
+      sourcePosition: direction.value === 'TB' ? Position.Bottom : Position.Right,
+      targetPosition: direction.value === 'TB' ? Position.Top : Position.Left,
       data: {
         lineage: n,
         expanded: isExpanded,
-        isSelected,
-        isHighlighted,
+        direction: direction.value,
+        relationRole,
         isDimmed,
+        inCount: degreeMap.value.inCnt.get(n.id) || 0,
+        outCount: degreeMap.value.outCnt.get(n.id) || 0,
         activeCols: activeColsFor(n.id),
         onToggleExpand: toggleNodeExpand,
         onFocusNode: focusSingleNode,
+        onHoverNode: (id: string | null) => {
+          hoveredId.value = id
+        },
       },
     }
   })
@@ -284,37 +427,49 @@ function rebuildGraph(runFit = false) {
   flowEdges.value = props.edges
     .filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to))
     .map((e, idx) => {
-      const isRelated =
-        props.selectedId !== null && props.relatedIds.has(e.from) && props.relatedIds.has(e.to)
-      const isDimmed = props.selectedId !== null && !isRelated
+      const isInputFlow =
+        focus !== null &&
+        (e.to === focus || (flowTrace.value.up.has(e.to) && flowTrace.value.up.has(e.from)))
+      const isOutputFlow =
+        focus !== null &&
+        (e.from === focus || (flowTrace.value.down.has(e.from) && flowTrace.value.down.has(e.to)))
+      const isActive = isInputFlow || isOutputFlow
+      const isDimmed = focus !== null && !isActive
+
       const fromLayer = props.nodes.find((n) => n.id === e.from)?.layer
-      const isDimLink = fromLayer === 'dimension'
-      const strokeColor = isRelated ? '#2563eb' : isDimLink ? '#16a34a' : '#64748b'
+      const strokeColor = isInputFlow
+        ? '#059669'
+        : isOutputFlow
+          ? '#d97706'
+          : fromLayer === 'dimension'
+            ? '#16a34a'
+            : '#64748b'
+
       const rawLabel = e.keys && e.keys.length > 0 ? e.keys.join(' | ') : ''
       const shortLabel = rawLabel.length > 34 ? `${rawLabel.slice(0, 33)}…` : rawLabel
-      const showLabel = Boolean(shortLabel) && (layoutPreset.value === 'star' || isRelated)
+      const showLabel = Boolean(shortLabel) && (layoutPreset.value === 'star' || isActive)
 
       return {
         id: `${e.from}->${e.to}-${idx}`,
         source: e.from,
         target: e.to,
         type: edgeStyle.value,
-        animated: isRelated || layoutPreset.value === 'star',
+        animated: isActive || layoutPreset.value === 'star',
         label: showLabel ? shortLabel : undefined,
-        labelStyle: { fontSize: '10.5px', fontWeight: 600, fill: 'var(--text)' },
-        labelBgStyle: { fill: 'var(--surface)', fillOpacity: 0.92, stroke: 'var(--border)', strokeWidth: 1 },
+        labelStyle: { fontSize: '10.5px', fontWeight: 700, fill: 'var(--text)' },
+        labelBgStyle: { fill: 'var(--surface)', fillOpacity: 0.95, stroke: strokeColor, strokeWidth: 1 },
         labelBgPadding: [6, 3],
         labelBgBorderRadius: 6,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          width: 16,
-          height: 16,
+          width: 18,
+          height: 18,
           color: strokeColor,
         },
         style: {
           stroke: strokeColor,
-          strokeWidth: isRelated ? 2.6 : 1.7,
-          opacity: isDimmed ? 0.12 : 0.85,
+          strokeWidth: isActive ? 2.8 : 1.6,
+          opacity: isDimmed ? 0.08 : 0.88,
         },
       }
     })
@@ -322,8 +477,8 @@ function rebuildGraph(runFit = false) {
   if (runFit) {
     nextTick(() => {
       setTimeout(() => {
-        fitView({ duration: 280, padding: 0.16 })
-      }, 30)
+        fitView({ duration: 260, padding: 0.14 })
+      }, 40)
     })
   }
 }
@@ -352,12 +507,19 @@ function miniMapColor(node: Node): string {
   return '#64748b'
 }
 
+function onKeyDown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape' && isFullscreen.value) {
+    toggleFullscreen()
+  }
+}
+
 watch(
   [
     () => props.nodes,
     () => props.edges,
     () => props.selectedId,
     () => props.relatedIds,
+    hoveredId,
     edgeStyle,
     isolateSelected,
     expandAllCols,
@@ -383,17 +545,19 @@ onMounted(() => {
   syncTheme()
   themeObserver = new MutationObserver(syncTheme)
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  window.addEventListener('keydown', onKeyDown)
   loadSavedPositions()
   rebuildGraph(true)
 })
 
 onUnmounted(() => {
   themeObserver?.disconnect()
+  window.removeEventListener('keydown', onKeyDown)
 })
 </script>
 
 <template>
-  <div class="canvas-card card">
+  <div class="canvas-card card" :class="{ fullscreen: isFullscreen }">
     <!-- Top Controls Bar -->
     <div class="canvas-topbar">
       <div class="preset-group" role="group" aria-label="Bố cục sơ đồ tự động">
@@ -407,7 +571,7 @@ onUnmounted(() => {
           🔀 Luồng 4 tầng (DAG)
         </button>
         <button type="button" class="pbtn" :class="{ active: layoutPreset === 'grid' }" @click="switchPreset('grid')">
-          📐 Lưới (Grid)
+          📐 Lưới
         </button>
       </div>
 
@@ -422,9 +586,19 @@ onUnmounted(() => {
           <option v-for="f in factNodes" :key="f.id" :value="f.id">Trung tâm: {{ f.label }}</option>
         </select>
 
+        <button
+          v-if="layoutPreset === 'dag' || layoutPreset === 'erd'"
+          type="button"
+          class="btn btn-sm"
+          title="Đổi hướng dòng chảy dữ liệu"
+          @click="toggleDirection"
+        >
+          {{ direction === 'LR' ? '➡ Trái → Phải' : '⬇ Trên → Dưới' }}
+        </button>
+
         <select id="canvas-edge-style" v-model="edgeStyle" aria-label="Kiểu đường nối" class="tool-select">
           <option value="smoothstep">Đường vuông góc (ERD)</option>
-          <option value="default">Đường cong mượt (Bezier)</option>
+          <option value="default">Đường cong mượt</option>
           <option value="straight">Đường thẳng</option>
         </select>
 
@@ -437,6 +611,16 @@ onUnmounted(() => {
           class="tool-search"
           @keydown.enter.prevent="jumpSearch"
         />
+
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="{ 'btn-primary': isFullscreen }"
+          :title="isFullscreen ? 'Thoát toàn màn hình (Esc)' : 'Mở rộng toàn màn hình'"
+          @click="toggleFullscreen"
+        >
+          {{ isFullscreen ? '✕ Thoát toàn màn hình' : '⛶ Toàn màn hình' }}
+        </button>
       </div>
     </div>
 
@@ -452,7 +636,7 @@ onUnmounted(() => {
 
       <div class="behavior-opts">
         <label class="chip-opt">
-          <input v-model="expandAllCols" type="checkbox" @change="expandedMap = {}" />
+          <input v-model="expandAllCols" type="checkbox" @change="expandedMap = {}; rebuildGraph(true)" />
           <span>Mở rộng cột</span>
         </label>
         <label class="chip-opt" :class="{ activeOpt: isolateSelected }">
@@ -463,11 +647,16 @@ onUnmounted(() => {
           <input v-model="snapToGrid" type="checkbox" />
           <span>Bám lưới</span>
         </label>
-        <button type="button" class="btn btn-sm" @click="fitView({ duration: 250, padding: 0.16 })">
+        <button type="button" class="btn btn-sm" @click="fitView({ duration: 250, padding: 0.14 })">
           ⊡ Vừa khung
         </button>
-        <button type="button" class="btn btn-sm" title="Xóa vị trí kéo tay và xếp lại gọn" @click="resetPositions">
-          ↺ Xếp lại
+        <button
+          type="button"
+          class="btn btn-sm"
+          title="Tự sắp xếp tối ưu bằng thuật toán Dagre (không chồng lấn)"
+          @click="autoPackNoOverlap"
+        >
+          ✨ Tự xếp gọn
         </button>
       </div>
     </div>
@@ -478,8 +667,8 @@ onUnmounted(() => {
         v-model:nodes="flowNodes"
         v-model:edges="flowEdges"
         :force-color-mode="colorMode"
-        :min-zoom="0.15"
-        :max-zoom="2"
+        :min-zoom="0.12"
+        :max-zoom="2.2"
         :snap-to-grid="snapToGrid"
         :snap-grid="[16, 16]"
         fit-view
@@ -495,8 +684,14 @@ onUnmounted(() => {
         <Controls position="bottom-left" />
         <MiniMap :node-color="miniMapColor" pannable zoomable position="bottom-right" />
 
+        <Panel position="top-left" class="legend-panel">
+          <span class="leg-item"><i class="leg-dot up" /> Nguồn vào (Input)</span>
+          <span class="leg-item"><i class="leg-dot self" /> Đang xem</span>
+          <span class="leg-item"><i class="leg-dot down" /> Đầu ra (Output)</span>
+        </Panel>
+
         <Panel position="top-right" class="hint-panel">
-          Kéo bảng tự do · Lăn chuột để Zoom · Nhấp đúp để phóng cận bảng
+          Di chuột / bấm bảng để soi Input → Output · Kéo tự do · Lăn chuột Zoom
         </Panel>
       </VueFlow>
     </div>
@@ -510,11 +705,23 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
 }
+.canvas-card.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  border-radius: 0;
+  border: none;
+  margin: 0;
+  background: var(--surface);
+}
 .canvas-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .preset-group {
@@ -547,16 +754,16 @@ onUnmounted(() => {
 .right-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 .tool-select,
 .tool-search {
-  padding: 6px 10px;
+  padding: 5px 9px;
   font-size: 12.5px;
 }
 .tool-search {
-  min-width: 195px;
+  min-width: 180px;
 }
 .canvas-subbar {
   display: flex;
@@ -596,12 +803,50 @@ onUnmounted(() => {
   border-radius: 50%;
 }
 .flow-stage {
-  height: 640px;
+  height: calc(100vh - 280px);
+  min-height: 580px;
   width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--bg);
+}
+.canvas-card.fullscreen .flow-stage {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.legend-panel {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+.leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.leg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.leg-dot.up {
+  background: #059669;
+}
+.leg-dot.self {
+  background: #2563eb;
+}
+.leg-dot.down {
+  background: #d97706;
 }
 .hint-panel {
   font-size: 11.5px;
@@ -610,6 +855,6 @@ onUnmounted(() => {
   border: 1px solid var(--border);
   padding: 4px 10px;
   border-radius: 999px;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 </style>
