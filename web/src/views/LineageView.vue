@@ -2,10 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { extractApiError, lineageApi, type LineageGraph, type LineageNode } from '@/api/v2'
 import LineageBusMatrix from '@/components/lineage/LineageBusMatrix.vue'
-import LineageDagView from '@/components/lineage/LineageDagView.vue'
-import LineageErdView from '@/components/lineage/LineageErdView.vue'
+import LineageCanvasView from '@/components/lineage/LineageCanvasView.vue'
 
-type ViewMode = 'dag' | 'erd' | 'matrix' | 'kanban'
+type ViewMode = 'canvas' | 'matrix' | 'kanban'
 
 const graph = ref<LineageGraph>({
   nodes: [],
@@ -15,16 +14,15 @@ const graph = ref<LineageGraph>({
 const loading = ref(false)
 const errorMsg = ref('')
 const selectedId = ref<string | null>(null)
-const viewMode = ref<ViewMode>('dag')
+const viewMode = ref<ViewMode>('canvas')
 const searchQuery = ref('')
 const showMermaid = ref(false)
 const copiedMermaid = ref(false)
 
 const viewTabs: Array<{ key: ViewMode; label: string; hint: string }> = [
-  { key: 'dag', label: '🔀 Sơ đồ luồng (DAG)', hint: 'Mũi tên luồng dữ liệu 4 tầng' },
-  { key: 'erd', label: '⭐ Star Schema / ERD', hint: 'Bảng + cột + đường nối 1-N kiểu DBeaver / Power BI' },
-  { key: 'matrix', label: '📊 Ma trận Bus (Kimball)', hint: 'Ma trận giao nhau Fact × Dimension' },
-  { key: 'kanban', label: '📋 4 Tầng (Kanban)', hint: 'Danh sách gom nhóm 4 cột gọn nhẹ' },
+  { key: 'canvas', label: '🎨 Canvas Tương tác (ERD / Star / DAG)', hint: 'Kéo thả bảng tự do, zoom chuột, minimap, đổi kiểu đường nối' },
+  { key: 'matrix', label: '📊 Ma trận Bus (Kimball)', hint: 'Ma trận giao nhau Fact × Dimension chuẩn Kimball' },
+  { key: 'kanban', label: '📋 Danh sách 4 Tầng', hint: 'Danh sách gom nhóm 4 cột nhanh gọn' },
 ]
 
 const columnsConfig: Array<{ key: LineageNode['layer']; title: string; subtitle: string }> = [
@@ -98,7 +96,7 @@ const directDownstream = computed(() => {
 })
 
 const mermaidCode = computed(() => {
-  if (viewMode.value === 'erd' || viewMode.value === 'matrix') {
+  if (viewMode.value === 'canvas' || viewMode.value === 'matrix') {
     const lines = ['erDiagram']
     const marts = graph.value.nodes.filter((n) => n.layer === 'dimension' || n.layer === 'fact')
     const martIds = new Set(marts.map((m) => m.id))
@@ -132,8 +130,8 @@ const mermaidCode = computed(() => {
   return lines.join('\n')
 })
 
-function toggleSelect(id: string) {
-  selectedId.value = selectedId.value === id ? null : id
+function toggleSelect(id: string | null) {
+  selectedId.value = id
 }
 
 async function copyMermaid() {
@@ -170,7 +168,7 @@ onMounted(loadLineage)
       <div>
         <h1>4. Sơ đồ &amp; Kiến trúc Dữ liệu (Lineage / ERD)</h1>
         <p class="muted">
-          Tự động phân tích từ SQLGlot AST. Chuyển đổi linh hoạt giữa <strong>Sơ đồ DAG</strong>, <strong>Star Schema / ERD</strong>, <strong>Ma trận Kimball</strong> và <strong>4 Tầng</strong>.
+          Tự động phân tích từ SQLGlot AST. Kéo thả từng bảng tự do trên Canvas, zoom/pan mượt, bật Minimap hoặc chuyển sang Ma trận Kimball.
         </p>
       </div>
       <div class="row-actions">
@@ -216,7 +214,7 @@ onMounted(loadLineage)
     </div>
 
     <template v-else>
-      <!-- Mode Switcher + Search -->
+      <!-- Mode Switcher -->
       <div class="mode-bar">
         <div class="mode-tabs" role="tablist" aria-label="Chế độ hiển thị sơ đồ">
           <button
@@ -235,7 +233,7 @@ onMounted(loadLineage)
         </div>
 
         <input
-          v-if="viewMode === 'dag' || viewMode === 'kanban'"
+          v-if="viewMode === 'kanban'"
           id="lineage-search"
           v-model="searchQuery"
           type="search"
@@ -248,7 +246,7 @@ onMounted(loadLineage)
       <!-- Optional Mermaid Export Drawer -->
       <div v-if="showMermaid" class="card mermaid-box">
         <div class="mermaid-head">
-          <strong>Mã Mermaid ({{ viewMode === 'erd' || viewMode === 'matrix' ? 'erDiagram' : 'flowchart LR' }})</strong>
+          <strong>Mã Mermaid ({{ viewMode === 'kanban' ? 'flowchart LR' : 'erDiagram' }})</strong>
           <button type="button" class="btn btn-sm btn-primary" @click="copyMermaid">
             {{ copiedMermaid ? '✓ Đã sao chép' : 'Sao chép mã' }}
           </button>
@@ -256,36 +254,26 @@ onMounted(loadLineage)
         <pre class="sql-box mermaid-pre">{{ mermaidCode }}</pre>
       </div>
 
-      <!-- VIEW 1: Interactive SVG DAG -->
-      <LineageDagView
-        v-if="viewMode === 'dag'"
+      <!-- VIEW 1: Pro Interactive @xyflow/vue Canvas (ERD / Star / DAG / Grid) -->
+      <LineageCanvasView
+        v-if="viewMode === 'canvas'"
         :nodes="graph.nodes"
         :edges="graph.edges"
         :selected-id="selectedId"
         :related-ids="relatedIds"
-        :search-query="searchQuery"
         @select="toggleSelect"
       />
 
-      <!-- VIEW 2: Star Schema / Database ERD -->
-      <LineageErdView
-        v-else-if="viewMode === 'erd'"
-        :nodes="graph.nodes"
-        :edges="graph.edges"
-        :selected-id="selectedId"
-        @select="toggleSelect"
-      />
-
-      <!-- VIEW 3: Kimball Bus Matrix -->
+      <!-- VIEW 2: Kimball Bus Matrix -->
       <LineageBusMatrix
         v-else-if="viewMode === 'matrix'"
         :nodes="graph.nodes"
         :edges="graph.edges"
         :selected-id="selectedId"
-        @select="toggleSelect"
+        @select="(id) => toggleSelect(selectedId === id ? null : id)"
       />
 
-      <!-- VIEW 4: 4-Column Kanban Board -->
+      <!-- VIEW 3: 4-Column Kanban Board -->
       <div v-else class="lineage-board">
         <div v-for="col in columnsConfig" :key="col.key" class="lane card">
           <div class="lane-head">
@@ -306,7 +294,7 @@ onMounted(loadLineage)
                   dimmed: selectedId !== null && !relatedIds.has(node.id),
                 },
               ]"
-              @click="toggleSelect(node.id)"
+              @click="toggleSelect(selectedId === node.id ? null : node.id)"
             >
               <strong>{{ node.label }}</strong>
               <span v-if="node.columns.length > 0" class="muted">{{ node.columns.length }} cột</span>
