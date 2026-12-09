@@ -79,6 +79,7 @@ def build_fact_kwargs(data: dict[str, Any], db_type: str, dw_schema: str) -> dic
         "extra_columns": list(data.get("extra_columns") or []),
         "dim_lookups": list(data.get("dim_lookups") or []),
         "coalesce_unknown_sk": bool(data.get("coalesce_unknown_sk", True)),
+        "is_factless": bool(data.get("is_factless", False)),
         "where_clause": str(data.get("where_clause") or ""),
     }
 
@@ -170,10 +171,21 @@ def _fetch_poly_values_for_staging(project_dir: Path, engine: Any, db_type: str,
         return []
 
 
+def _singularize(word: str) -> str:
+    w = word.strip().lower()
+    if w.endswith("ies") and len(w) > 3:
+        return w[:-3] + "y"
+    if w.endswith(("ches", "shes", "xes", "zes", "ses")) and len(w) > 4:
+        return w[:-2]
+    if w.endswith("s") and not w.endswith("ss") and len(w) > 2:
+        return w[:-1]
+    return w
+
+
 def _match_dim_by_type_value(dims: list[dict[str, Any]], raw_val: str) -> dict[str, Any] | None:
-    token = raw_val.strip().lower().split(".")[-1]
+    token = _singularize(raw_val.strip().lower().split(".")[-1])
     for d in dims:
         bare = d["name"].lower().removeprefix("dim_")
-        if bare == token or bare == f"{token}s" or bare.rstrip("s") == token.rstrip("s"):
+        if _singularize(bare) == token or bare == token:
             return d
     return None

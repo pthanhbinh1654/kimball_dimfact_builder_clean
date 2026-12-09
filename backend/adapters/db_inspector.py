@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import json
 import time
 from typing import Any
 
@@ -233,11 +234,19 @@ def _guess_pks(table: str, columns: list[dict[str, Any]]) -> list[str]:
     return [columns[0]["name"]]
 
 
+_JS_MAX_SAFE_INT = 9007199254740991
+
+
 def _serialize_cell(val: Any) -> Any:
-    if val is None or isinstance(val, (str, int, float, bool)):
+    if val is None or isinstance(val, (str, float, bool)):
         return val
+    if isinstance(val, int):
+        # Prevent IEEE-754 precision loss in JavaScript JSON.parse for BIGINT > 2^53-1.
+        return str(val) if abs(val) > _JS_MAX_SAFE_INT else val
     if isinstance(val, decimal.Decimal):
         return float(val)
     if isinstance(val, (datetime.datetime, datetime.date, datetime.time)):
         return val.isoformat()
+    if isinstance(val, (dict, list)):
+        return json.dumps(val, ensure_ascii=False)
     return str(val)

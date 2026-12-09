@@ -100,6 +100,7 @@ export interface DimLookup {
   dim_model: string
   dim_key: string
   dim_sk: string
+  output_alias?: string
   fact_fk: string
   fk_source: string
   constant_col?: string
@@ -107,9 +108,11 @@ export interface DimLookup {
 }
 
 export interface JoinSpec {
+  left_source?: string
   model: string
   left_col: string
   right_col: string
+  extra_on?: Array<{ left_col: string; right_col: string }>
   attributes?: string[]
   constant_col?: string
   constant_value?: string

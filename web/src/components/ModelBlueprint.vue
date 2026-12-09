@@ -27,6 +27,7 @@ defineProps<{
   fctEventDate?: string
   fctLookups?: DimLookup[]
   fctCoalesceUnknown?: boolean
+  fctIsFactless?: boolean
 }>()
 </script>
 
@@ -159,9 +160,10 @@ defineProps<{
           <div class="bp-cols">
             <span v-if="fctGrains?.length" class="col-tag key">📌 Grain: {{ fctGrains.join(' + ') }}</span>
             <span v-for="(lk, i) in (fctLookups || [])" :key="`sk-${i}`" class="col-tag sk">
-              🔗 {{ lk.dim_sk }}
+              🔗 {{ lk.output_alias || lk.dim_sk }}
             </span>
             <span v-if="fctEventDate" class="col-tag date">📅 {{ fctEventDate }}</span>
+            <span v-if="fctIsFactless && !(fctMeasures?.length)" class="col-tag measure">📊 event_count = 1 (Factless)</span>
             <span v-for="m in (fctMeasures || [])" :key="m" class="col-tag measure">📊 {{ m }}</span>
           </div>
         </div>

@@ -26,7 +26,7 @@ def build_staging_sql(
     where_clause: str = "",
     normalize_snake_case: bool = True,
     dedup_keys: list[str] | None = None,
-    dedup_order_by: str = "",
+    dedup_order_by: str | list[str] = "",
     soft_delete_column: str = "",
     filter_deleted: bool = False,
 ) -> dict[str, Any]:
@@ -108,11 +108,19 @@ def build_staging_sql(
     clean_dedup_keys = [validate_identifier(k, "khóa loại trùng") for k in dict.fromkeys(clean_dedup_keys)]
     if clean_dedup_keys:
         part_expr = ", ".join(quote_ident(k, db_type) for k in clean_dedup_keys)
-        ord_col = ""
-        if dedup_order_by:
-            ord_col = raw_to_out.get(dedup_order_by.lower(), to_snake_case(dedup_order_by) if normalize_snake_case else dedup_order_by)
-            validate_identifier(ord_col, "cột sắp xếp mới nhất")
-        order_expr = f"{quote_ident(ord_col, db_type)} desc" if ord_col else f"{part_expr} desc"
+        raw_ord_list = (
+            dedup_order_by
+            if isinstance(dedup_order_by, list)
+            else [x.strip() for x in str(dedup_order_by or "").split(",") if x.strip()]
+        )
+        ord_cols: list[str] = []
+        for oc in raw_ord_list:
+            resolved = raw_to_out.get(oc.lower(), to_snake_case(oc) if normalize_snake_case else oc)
+            ord_cols.append(validate_identifier(resolved, "cột sắp xếp mới nhất"))
+        if ord_cols:
+            order_expr = ", ".join(f"{quote_ident(c, db_type)} desc" for c in dict.fromkeys(ord_cols))
+        else:
+            order_expr = f"{part_expr} desc"
         cols_list = ",\n        ".join(quote_ident(c, db_type) for c in out_names)
         ctes.append(
             f"deduped as (\n"

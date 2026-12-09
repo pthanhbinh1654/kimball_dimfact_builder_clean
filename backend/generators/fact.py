@@ -50,9 +50,10 @@ def build_fact_sql(
     extra_columns: list[dict[str, str]] | None = None,
     dim_lookups: list[dict[str, Any]] | None = None,
     coalesce_unknown_sk: bool = True,
+    is_factless: bool = False,
     where_clause: str = "",
 ) -> dict[str, Any]:
-    """Generate clean standard dbt Fact SQL supporting Composite Grain, Polymorphic Joins & Orphan -1."""
+    """Generate clean standard dbt Fact SQL supporting Composite Grain, Factless, Role-Playing & Polymorphic Joins."""
     fct_name = normalize_fact_name(name)
     validate_identifier(staging_model, "staging_model")
     validate_identifier(target_schema, "target_schema")
@@ -63,53 +64,71 @@ def build_fact_sql(
         raise ValueError("Bảng Fact cần ít nhất 1 cột khóa định danh dòng (Grain).")
 
     clean_measures = list(dict.fromkeys(validate_identifier(m, "cột số liệu") for m in measures if m))
-    if not clean_measures:
-        raise ValueError("Bảng Fact cần chọn ít nhất 1 cột số liệu (Measure).")
+    if not clean_measures and not is_factless:
+        raise ValueError("Bảng Fact cần chọn ít nhất 1 cột số liệu (Measure), hoặc bật chế độ Factless.")
 
     sec_joins = _normalize_sec_joins(joins, join_model, join_left_col, join_right_col)
     cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
     join_clauses: list[str] = []
-    sec_alias_map: dict[str, str] = {}
+    sec_alias_map: dict[str, str] = {"base": "base", staging_model: "base"}
 
     for idx, sj in enumerate(sec_joins, start=1):
         s_model = validate_identifier(str(sj.get("model") or ""), "bảng staging phụ")
         s_left = validate_identifier(str(sj.get("left_col") or ""), "cột nối bảng chính")
         s_right = validate_identifier(str(sj.get("right_col") or ""), "cột nối bảng phụ")
         alias = "sec" if idx == 1 else f"sec{idx}"
+        left_src_in = str(sj.get("left_source") or "base").strip()
+        left_alias = sec_alias_map.get(left_src_in, "base")
+        if left_src_in in ("sec", "base") or (left_src_in.startswith("sec") and left_src_in[3:].isdigit()):
+            left_alias = left_src_in
         sec_alias_map[s_model] = alias
+        sec_alias_map[alias] = alias
         cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{s_model}') }}}}\n)")
 
-        on_parts = [f"base.{quote_ident(s_left, db_type)} = {alias}.{quote_ident(s_right, db_type)}"]
+        on_parts = [f"{left_alias}.{quote_ident(s_left, db_type)} = {alias}.{quote_ident(s_right, db_type)}"]
+        for extra in (sj.get("extra_on") or []):
+            if not isinstance(extra, dict):
+                continue
+            el = str(extra.get("left_col") or "").strip()
+            er = str(extra.get("right_col") or "").strip()
+            if el and er:
+                validate_identifier(el, "cột nối bổ sung")
+                validate_identifier(er, "cột nối bổ sung")
+                on_parts.append(f"{left_alias}.{quote_ident(el, db_type)} = {alias}.{quote_ident(er, db_type)}")
         c_col = str(sj.get("constant_col") or "").strip()
         c_val = str(sj.get("constant_value") or "").strip()
         if c_col and c_val:
             validate_identifier(c_col, "cột điều kiện hằng số")
-            side = alias if str(sj.get("constant_side") or "base") == "right" else "base"
+            side = alias if str(sj.get("constant_side") or "base") == "right" else left_alias
             on_parts.append(f"{side}.{quote_ident(c_col, db_type)} = {safe_sql_literal(c_val)}")
         join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
 
     select_lines = [f"        base.{quote_ident(g, db_type)}" for g in grains]
     grain_set = set(grains)
+    used_sk_aliases: set[str] = set()
 
-    # Dimension lookups (supports Polymorphic constant condition + Orphan FK COALESCE(..., '-1'))
+    # Dimension lookups (supports Role-Playing output_alias + Polymorphic constant + Orphan -1)
     for idx, lk in enumerate(dim_lookups or [], start=1):
         dim_model = validate_identifier(str(lk.get("dim_model") or ""), "bảng Dimension")
         dim_key = validate_identifier(str(lk.get("dim_key") or ""), "khóa Dimension")
         dim_sk = validate_identifier(str(lk.get("dim_sk") or f"{dim_model[4:]}_sk"), "khóa SK")
+        out_alias_raw = str(lk.get("output_alias") or "").strip() or dim_sk
+        out_alias = validate_identifier(out_alias_raw, "tên cột SK đầu ra")
+        if out_alias in used_sk_aliases:
+            # Auto-disambiguate Role-Playing Dimension SKs using fact_fk if user didn't set alias.
+            fk_hint = str(lk.get("fact_fk") or "").strip().removesuffix("_id")
+            candidate = validate_identifier(f"{fk_hint}_sk" if fk_hint else f"{out_alias}_{idx}", "tên cột SK đầu ra")
+            out_alias = candidate if candidate not in used_sk_aliases else f"{out_alias}_{idx}"
+        used_sk_aliases.add(out_alias)
+
         fact_fk = validate_identifier(str(lk.get("fact_fk") or ""), "khóa nối Fact")
         raw_src = str(lk.get("fk_source") or "base")
-        if raw_src == "sec" and sec_joins:
-            fk_src = "sec"
-        elif raw_src in sec_alias_map:
-            fk_src = sec_alias_map[raw_src]
-        else:
-            fk_src = "base"
+        fk_src = sec_alias_map.get(raw_src, "base") if raw_src != "base" else "base"
 
         alias = f"d{idx}"
         cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{dim_model}') }}}}\n)")
         on_parts = [f"{fk_src}.{quote_ident(fact_fk, db_type)} = {alias}.{quote_ident(dim_key, db_type)}"]
 
-        # Optional Polymorphic condition (e.g. AND base."class_name" = 'User')
         poly_col = str(lk.get("constant_col") or "").strip()
         poly_val = str(lk.get("constant_value") or "").strip()
         if poly_col and poly_val:
@@ -119,19 +138,25 @@ def build_fact_sql(
         join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
 
         q_sk = quote_ident(dim_sk, db_type)
+        q_out = quote_ident(out_alias, db_type)
         if coalesce_unknown_sk:
-            select_lines.append(f"        coalesce({alias}.{q_sk}, '-1') as {q_sk}")
-        else:
+            select_lines.append(f"        coalesce({alias}.{q_sk}, '-1') as {q_out}")
+        elif out_alias == dim_sk:
             select_lines.append(f"        {alias}.{q_sk}")
+        else:
+            select_lines.append(f"        {alias}.{q_sk} as {q_out}")
 
     if event_date_column:
         validate_identifier(event_date_column, "cột ngày sự kiện")
         ed_src = "sec" if (sec_joins and event_date_source == "sec") else "base"
         select_lines.append(f"        {ed_src}.{quote_ident(event_date_column, db_type)}")
 
-    for col in clean_measures:
-        if col not in grain_set:
-            select_lines.append(f"        base.{quote_ident(col, db_type)}")
+    if is_factless and not clean_measures:
+        select_lines.append(f"        1 as {quote_ident('event_count', db_type)}")
+    else:
+        for col in clean_measures:
+            if col not in grain_set:
+                select_lines.append(f"        base.{quote_ident(col, db_type)}")
 
     for extra in (extra_columns or []):
         alias = validate_identifier(str(extra.get("alias") or ""), "tên cột bổ sung")

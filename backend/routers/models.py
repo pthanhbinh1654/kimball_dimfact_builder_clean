@@ -10,6 +10,7 @@ from backend.adapters.db_inspector import inspect_table
 from backend.config import app_state, get_dbt_project_dir
 from backend.generators.dimension import build_dim_date_sql, build_dimension_sql, save_dimension_model
 from backend.generators.fact import build_fact_sql, save_fact_model
+from backend.generators.sources_yml import prune_missing_column_tests
 from backend.generators.staging import build_staging_sql, save_staging_model
 from backend.routers._model_helpers import (
     build_dim_kwargs,
@@ -87,6 +88,12 @@ def update_model_sql(layer: str, name: str):
             return jsonify({"error": f"Cú pháp SQL chưa hợp lệ ({db_type}): {check['error']}"}), 400
         normalized_sql = sql_text.rstrip() + "\n"
         target.write_text(normalized_sql, encoding="utf-8")
+        yml_name = "_stg.yml" if layer == "staging" else "_marts.yml"
+        prune_missing_column_tests(
+            get_dbt_project_dir() / "models" / layer / yml_name,
+            name,
+            check["output_columns"],
+        )
         return jsonify(
             {
                 "success": True,
@@ -188,13 +195,19 @@ def generate_bulk_staging():
                 pk_raw_list = [str(meta["suggested_pk"])]
 
             dedup_keys: list[str] = []
-            dedup_order = ""
+            dedup_order: str | list[str] = ""
+            col_names_low = {c["name"].lower(): c["name"] for c in cols if isinstance(c, dict) and c.get("name")}
+            cdc_order = (
+                [col_names_low["_ab_cdc_log_file"], col_names_low["_ab_cdc_log_pos"]]
+                if ("_ab_cdc_log_file" in col_names_low and "_ab_cdc_log_pos" in col_names_low)
+                else ""
+            )
             if is_dict and item.get("dedup_keys"):
                 dedup_keys = [str(x) for x in item["dedup_keys"] if str(x).strip()]
-                dedup_order = str(item.get("dedup_order_by") or meta.get("suggested_date") or "")
+                dedup_order = item.get("dedup_order_by") or cdc_order or str(meta.get("suggested_date") or "")
             elif auto_dedup and pk_raw_list:
                 dedup_keys = list(pk_raw_list)
-                dedup_order = str(meta.get("suggested_date") or "")
+                dedup_order = cdc_order or str(meta.get("suggested_date") or "")
 
             sd_col = ""
             if is_dict and item.get("soft_delete_column"):

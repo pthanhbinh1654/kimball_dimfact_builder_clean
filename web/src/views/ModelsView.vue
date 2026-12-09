@@ -61,6 +61,7 @@ const fctEventDate = ref('')
 const fctEventDateSource = ref<'base' | 'sec'>('base')
 const fctLookups = ref<DimLookup[]>([])
 const fctCoalesceUnknown = ref(true)
+const fctIsFactless = ref(false)
 const fctWhere = ref('')
 
 const dimAllBks = computed(() => [dimBk.value, ...dimExtraBks.value].filter(Boolean))
@@ -132,6 +133,7 @@ watch(fctStaging, async (name) => {
   const dt = m.columns.find((c) => c.endsWith('_date') || c.endsWith('_at')) || ''
   fctEventDate.value = dt
   fctEventDateSource.value = 'base'
+  fctIsFactless.value = fctMeasures.value.length === 0
   await refreshSuggestedJoins()
 })
 
@@ -302,6 +304,7 @@ function factPayload() {
     event_date_source: fctEventDateSource.value,
     dim_lookups: fctLookups.value,
     coalesce_unknown_sk: fctCoalesceUnknown.value,
+    is_factless: fctIsFactless.value,
     where_clause: fctWhere.value,
   }
 }
@@ -706,6 +709,10 @@ onMounted(async () => {
                 </label>
               </div>
               <p v-else class="muted">Chọn bảng Staging ở bước 1 để hiện danh sách cột số liệu.</p>
+              <label for="fct-opt-factless" class="toggle-line" style="margin-top: 6px">
+                <input id="fct-opt-factless" v-model="fctIsFactless" name="fct_is_factless" type="checkbox" />
+                <span>Bảng sự kiện không số đo (Factless — tự thêm cột <code>event_count = 1</code>)</span>
+              </label>
             </div>
 
             <!-- Dimension lookups -->
@@ -781,7 +788,7 @@ onMounted(async () => {
               <button
                 type="button"
                 class="btn"
-                :disabled="!fctStaging || !fctGrain || fctMeasures.length === 0 || busy"
+                :disabled="!fctStaging || !fctGrain || (!fctIsFactless && fctMeasures.length === 0) || busy"
                 @click="handleFactAction(false)"
               >
                 Xem trước SQL
@@ -789,7 +796,7 @@ onMounted(async () => {
               <button
                 type="button"
                 class="btn btn-primary"
-                :disabled="!fctStaging || !fctGrain || fctMeasures.length === 0 || busy"
+                :disabled="!fctStaging || !fctGrain || (!fctIsFactless && fctMeasures.length === 0) || busy"
                 @click="handleFactAction(true)"
               >
                 Lưu Fact
@@ -851,6 +858,7 @@ onMounted(async () => {
             :fct-event-date="fctEventDate"
             :fct-lookups="fctLookups"
             :fct-coalesce-unknown="fctCoalesceUnknown"
+            :fct-is-factless="fctIsFactless"
           />
 
           <template v-else>

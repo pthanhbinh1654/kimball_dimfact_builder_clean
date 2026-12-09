@@ -117,6 +117,17 @@ function removeRow(idx: number) {
 
       <div class="lk-poly">
         <div class="lk-field">
+          <label :for="`lk-out-${idx}`">Tên cột SK đầu ra (Role-Playing alias)</label>
+          <input
+            :id="`lk-out-${idx}`"
+            :value="lk.output_alias || ''"
+            :name="`lk_out_${idx}`"
+            type="text"
+            :placeholder="lk.dim_sk || 'vd: sender_branch_sk'"
+            @input="updateRow(idx, { output_alias: ($event.target as HTMLInputElement).value })"
+          />
+        </div>
+        <div class="lk-field">
           <label :for="`lk-pc-${idx}`">Điều kiện hằng / Polymorphic (cột, tùy chọn)</label>
           <select
             :id="`lk-pc-${idx}`"

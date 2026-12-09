@@ -84,28 +84,54 @@ def build_dimension_sql(
     join_items = _normalize_joins(joins, join_model, join_left_col, join_right_col, join_attributes)
     cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
     join_clauses: list[str] = []
+    alias_by_model: dict[str, str] = {"base": "base", staging_model: "base"}
 
     for idx, j in enumerate(join_items, start=1):
         j_model = validate_identifier(str(j.get("model") or ""), "bảng phụ")
         j_left = validate_identifier(str(j.get("left_col") or ""), "cột nối bảng chính")
         j_right = validate_identifier(str(j.get("right_col") or ""), "cột nối bảng phụ")
         alias = f"j{idx}"
-        cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{j_model}') }}}}\n)")
+        left_src_in = str(j.get("left_source") or "base").strip()
+        left_alias = alias_by_model.get(left_src_in, "base")
+        if left_src_in.startswith("j") and left_src_in[1:].isdigit():
+            left_alias = left_src_in
 
-        on_parts = [f"base.{quote_ident(j_left, db_type)} = {alias}.{quote_ident(j_right, db_type)}"]
+        cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{j_model}') }}}}\n)")
+        if j_model not in alias_by_model:
+            alias_by_model[j_model] = alias
+        alias_by_model[alias] = alias
+
+        on_parts = [f"{left_alias}.{quote_ident(j_left, db_type)} = {alias}.{quote_ident(j_right, db_type)}"]
+        for extra in (j.get("extra_on") or []):
+            if not isinstance(extra, dict):
+                continue
+            el = str(extra.get("left_col") or "").strip()
+            er = str(extra.get("right_col") or "").strip()
+            if el and er:
+                validate_identifier(el, "cột nối bổ sung")
+                validate_identifier(er, "cột nối bổ sung")
+                on_parts.append(f"{left_alias}.{quote_ident(el, db_type)} = {alias}.{quote_ident(er, db_type)}")
         const_col = str(j.get("constant_col") or "").strip()
         const_val = str(j.get("constant_value") or "").strip()
         if const_col and const_val:
             validate_identifier(const_col, "cột điều kiện hằng số")
-            side = alias if str(j.get("constant_side") or "base") == "right" else "base"
+            side = alias if str(j.get("constant_side") or "base") == "right" else left_alias
             on_parts.append(f"{side}.{quote_ident(const_col, db_type)} = {safe_sql_literal(const_val)}")
         join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
 
+        attr_prefix = str(j.get("attr_prefix") or "").strip()
         for a in (j.get("attributes") or []):
             col = validate_identifier(str(a), "thuộc tính bảng phụ")
-            if col not in used_out:
-                select_lines.append(f"        {alias}.{quote_ident(col, db_type)}")
-                used_out.add(col)
+            out_col = validate_identifier(f"{attr_prefix}_{col}", "bí danh cột") if attr_prefix else col
+            if out_col in used_out:
+                out_col = validate_identifier(f"{alias}_{col}", "bí danh cột")
+            if out_col not in used_out:
+                q_src = f"{alias}.{quote_ident(col, db_type)}"
+                if out_col == col:
+                    select_lines.append(f"        {q_src}")
+                else:
+                    select_lines.append(f"        {q_src} as {quote_ident(out_col, db_type)}")
+                used_out.add(out_col)
 
     joins_sql = ("\n" + "\n".join(join_clauses)) if join_clauses else ""
     cte_blocks.append(

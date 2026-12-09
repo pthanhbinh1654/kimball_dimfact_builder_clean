@@ -102,3 +102,41 @@ def upsert_model_yml(
         encoding="utf-8",
     )
     return yml_path
+
+
+def prune_missing_column_tests(yml_path: Path, model_name: str, valid_columns: list[str]) -> None:
+    """Remove stale column/composite tests from YAML when manual SQL edits rename or drop columns."""
+    if not yml_path.exists() or not valid_columns:
+        return
+    loaded = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("models"), list):
+        return
+    valid_set = {c.lower() for c in valid_columns}
+    changed = False
+    for m in loaded["models"]:
+        if not isinstance(m, dict) or m.get("name") != model_name:
+            continue
+        if isinstance(m.get("columns"), list):
+            kept = [c for c in m["columns"] if isinstance(c, dict) and str(c.get("name") or "").lower() in valid_set]
+            if len(kept) != len(m["columns"]):
+                m["columns"] = kept
+                changed = True
+            if not m["columns"]:
+                m.pop("columns", None)
+        for key in ("data_tests", "tests"):
+            if isinstance(m.get(key), list):
+                kept_mt = []
+                for mt in m[key]:
+                    if isinstance(mt, dict) and "dbt_utils.unique_combination_of_columns" in mt:
+                        cfg = mt["dbt_utils.unique_combination_of_columns"] or {}
+                        args = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else cfg
+                        cols = [str(x).lower() for x in (args.get("combination_of_columns") or [])]
+                        if cols and not all(c in valid_set for c in cols):
+                            changed = True
+                            continue
+                    kept_mt.append(mt)
+                m[key] = kept_mt
+                if not m[key]:
+                    m.pop(key, None)
+    if changed:
+        yml_path.write_text(yaml.safe_dump(loaded, sort_keys=False, allow_unicode=True), encoding="utf-8")
