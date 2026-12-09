@@ -52,6 +52,14 @@ export interface ColumnMeta {
   is_date: boolean
 }
 
+export interface PolymorphicCandidate {
+  type_column: string
+  type_column_snake: string
+  fk_column: string
+  fk_column_snake: string
+  distinct_values: string[]
+}
+
 export interface TableDetail {
   schema: string
   table: string
@@ -65,6 +73,8 @@ export interface TableDetail {
   }>
   suggested_pk: string
   suggested_date: string
+  suggested_soft_delete?: string
+  polymorphic_candidates?: PolymorphicCandidate[]
   role_hint: 'dimension' | 'fact'
   preview: {
     columns: string[]
@@ -92,6 +102,8 @@ export interface DimLookup {
   dim_sk: string
   fact_fk: string
   fk_source: 'base' | 'sec'
+  constant_col?: string
+  constant_value?: string
 }
 
 export interface RunModelResult {
@@ -209,9 +221,10 @@ export const modelsApi = {
   saveFact: (payload: Record<string, unknown>) =>
     http.post<{ success: boolean; model_name: string; sql: string }>('/models/fact/save', payload),
   suggestJoins: (stagingModel: string, joinModel = '') =>
-    http.get<{ suggestions: DimLookup[] }>('/models/suggest-joins', {
-      params: { staging_model: stagingModel, join_model: joinModel },
-    }),
+    http.get<{ suggestions: DimLookup[]; polymorphic?: Array<{ type_column: string; fk_column: string; distinct_values: string[] }> }>(
+      '/models/suggest-joins',
+      { params: { staging_model: stagingModel, join_model: joinModel } },
+    ),
 }
 
 export const runsApi = {

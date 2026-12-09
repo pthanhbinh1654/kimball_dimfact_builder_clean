@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 from flask import Blueprint, jsonify, request
+from sqlalchemy.exc import NoSuchTableError
 
 from backend.adapters.db_inspector import (
     create_db_engine,
@@ -202,6 +203,8 @@ def get_tables():
     try:
         tables = list_tables(engine, conn["db_type"], schema)
         return jsonify({"schema": schema, "tables": tables})
+    except NoSuchTableError:
+        return jsonify({"error": f"Không tìm thấy bảng '{schema}.{table}'."}), 404
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -220,6 +223,8 @@ def get_table_detail():
         meta = inspect_table(engine, conn["db_type"], schema, table)
         preview = preview_table(engine, conn["db_type"], schema, table, limit=limit)
         return jsonify({**meta, "preview": preview})
+    except NoSuchTableError:
+        return jsonify({"error": f"Không tìm thấy bảng '{schema}.{table}'."}), 404
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:

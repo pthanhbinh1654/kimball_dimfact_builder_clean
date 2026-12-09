@@ -319,6 +319,17 @@ async function selectTable(name: string) {
                 <span v-if="tableDetail.suggested_date" class="badge">
                   Cột ngày: {{ tableDetail.suggested_date }}
                 </span>
+                <span v-if="tableDetail.suggested_soft_delete" class="badge badge-warning">
+                  Xóa mềm: {{ tableDetail.suggested_soft_delete }}
+                </span>
+                <span
+                  v-for="(p, pi) in (tableDetail.polymorphic_candidates || [])"
+                  :key="pi"
+                  class="badge badge-accent"
+                >
+                  Polymorphic: {{ p.type_column }} → {{ p.fk_column }}
+                  <template v-if="p.distinct_values.length"> ({{ p.distinct_values.join(', ') }})</template>
+                </span>
                 <span class="badge">{{ tableDetail.preview.row_count ?? 0 }} dòng</span>
               </div>
             </div>

@@ -52,8 +52,9 @@ export const useStudioStore = defineStore('studio', () => {
 
   async function loadTables(schema: string) {
     if (!connected.value || !schema) return
-    activeSchema.value = schema
+    tables.value = []
     const { data } = await sourcesApi.tables(schema)
+    activeSchema.value = schema
     tables.value = data.tables
   }
 

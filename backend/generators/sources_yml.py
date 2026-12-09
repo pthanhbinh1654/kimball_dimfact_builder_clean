@@ -1,4 +1,4 @@
-"""Idempotent generator for models/staging/_sources.yml."""
+"""Idempotent generator for models/staging/_sources.yml and model YAML tests."""
 
 from __future__ import annotations
 
@@ -59,8 +59,9 @@ def upsert_model_yml(
     model_name: str,
     description: str,
     columns: list[dict[str, Any]],
+    composite_unique_columns: list[str] | None = None,
 ) -> Path:
-    """Merge a model's column test definitions into _stg.yml or _marts.yml cleanly."""
+    """Merge a model's column & composite-key tests into _stg.yml or _marts.yml cleanly."""
     yml_path.parent.mkdir(parents=True, exist_ok=True)
     doc: dict[str, Any] = {"version": 2, "models": []}
     if yml_path.exists():
@@ -77,6 +78,18 @@ def upsert_model_yml(
         clean_cols.append({"name": cname, "data_tests": tests})
 
     entry: dict[str, Any] = {"name": model_name, "description": description}
+    clean_combo = [validate_identifier(c, "composite_key") for c in (composite_unique_columns or []) if c]
+    if len(clean_combo) >= 2:
+        entry["data_tests"] = [
+            {
+                "dbt_utils.unique_combination_of_columns": {
+                    "arguments": {
+                        "combination_of_columns": clean_combo,
+                        "quote_columns": True,
+                    }
+                }
+            }
+        ]
     if clean_cols:
         entry["columns"] = clean_cols
 
@@ -89,19 +102,3 @@ def upsert_model_yml(
         encoding="utf-8",
     )
     return yml_path
-
-
-def remove_model_from_yml(yml_path: Path, model_name: str) -> None:
-    """Remove a deleted model entry from _stg.yml or _marts.yml so dbt emits zero stale warnings."""
-    if not yml_path.exists():
-        return
-    loaded = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict) or not isinstance(loaded.get("models"), list):
-        return
-    kept = [m for m in loaded["models"] if not (isinstance(m, dict) and m.get("name") == model_name)]
-    if len(kept) != len(loaded["models"]):
-        loaded["models"] = kept
-        yml_path.write_text(
-            yaml.safe_dump(loaded, sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
-        )

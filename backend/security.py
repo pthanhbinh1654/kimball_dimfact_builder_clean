@@ -51,3 +51,12 @@ def sanitize_error(exc: Exception | str) -> str:
     """Strip embedded database passwords from error messages before returning to UI."""
     text = str(exc)
     return _URL_CRED_RE.sub(r"://\1:***@", text)
+
+
+def safe_sql_literal(value: str) -> str:
+    """Escape a string value into a safe SQL single-quoted literal."""
+    raw = str(value)
+    if "\x00" in raw or ";" in raw:
+        raise ValueError("Giá trị điều kiện hằng số không hợp lệ.")
+    escaped = raw.replace("\\", "\\\\").replace("'", "''")
+    return f"'{escaped}'"

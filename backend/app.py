@@ -77,7 +77,7 @@ def main() -> None:
     dbt_bin = find_dbt_executable()
 
     print("=" * 60)
-    print("Dimfact V2.0 — Visual dbt Studio")
+    print("Dimfact V2.1-A — Visual dbt Studio")
     print("=" * 60)
     print(f"Vue dist : {'OK' if (WEB_DIST_DIR / 'index.html').exists() else 'CHUA BUILD (cd web && npm run build)'}")
     print(f"dbt CLI  : {dbt_bin or 'Built-in DAG Executor'}")

@@ -1,4 +1,4 @@
-"""Standard dbt Fact (Transaction) generator with clean Dimension lookups."""
+"""Standard dbt Fact generator with Composite Grain, Multi/Polymorphic Joins & Orphan -1 Protection."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 from backend.adapters.dialects import quote_ident
 from backend.generators.sources_yml import upsert_model_yml
-from backend.security import to_snake_case, validate_identifier
+from backend.security import safe_sql_literal, to_snake_case, validate_identifier
 from backend.services.sql_analyzer import validate_sql
 
 
@@ -20,11 +20,24 @@ def normalize_fact_name(raw_name: str) -> str:
     return validate_identifier(name, "fact")
 
 
+def _normalize_sec_joins(
+    joins: list[dict[str, Any]] | None,
+    join_model: str,
+    join_left_col: str,
+    join_right_col: str,
+) -> list[dict[str, Any]]:
+    items = [j for j in (joins or []) if isinstance(j, dict) and j.get("model")]
+    if not items and join_model and join_left_col and join_right_col:
+        items = [{"model": join_model, "left_col": join_left_col, "right_col": join_right_col}]
+    return items
+
+
 def build_fact_sql(
     *,
     name: str,
     staging_model: str,
-    grain_column: str,
+    grain_column: str = "",
+    grain_columns: list[str] | None = None,
     measures: list[str],
     db_type: str,
     target_schema: str = "analytics_dw",
@@ -33,65 +46,91 @@ def build_fact_sql(
     join_model: str = "",
     join_left_col: str = "",
     join_right_col: str = "",
+    joins: list[dict[str, Any]] | None = None,
     extra_columns: list[dict[str, str]] | None = None,
-    dim_lookups: list[dict[str, str]] | None = None,
+    dim_lookups: list[dict[str, Any]] | None = None,
+    coalesce_unknown_sk: bool = True,
     where_clause: str = "",
 ) -> dict[str, Any]:
-    """Generate a clean ~45-line standard dbt Transaction Fact SQL model."""
+    """Generate clean standard dbt Fact SQL supporting Composite Grain, Polymorphic Joins & Orphan -1."""
     fct_name = normalize_fact_name(name)
     validate_identifier(staging_model, "staging_model")
-    validate_identifier(grain_column, "khóa định danh (Grain)")
     validate_identifier(target_schema, "target_schema")
 
-    clean_measures = [validate_identifier(m, "cột số liệu") for m in measures if m]
-    clean_measures = list(dict.fromkeys(clean_measures))
+    grains_raw = grain_columns if (grain_columns and len(grain_columns) > 0) else ([grain_column] if grain_column else [])
+    grains = list(dict.fromkeys(validate_identifier(g, "khóa định danh (Grain)") for g in grains_raw if str(g).strip()))
+    if not grains:
+        raise ValueError("Bảng Fact cần ít nhất 1 cột khóa định danh dòng (Grain).")
+
+    clean_measures = list(dict.fromkeys(validate_identifier(m, "cột số liệu") for m in measures if m))
     if not clean_measures:
         raise ValueError("Bảng Fact cần chọn ít nhất 1 cột số liệu (Measure).")
 
-    has_sec_join = bool(join_model and join_left_col and join_right_col)
-    if has_sec_join:
-        validate_identifier(join_model, "bảng staging phụ")
-        validate_identifier(join_left_col, "cột nối bảng chính")
-        validate_identifier(join_right_col, "cột nối bảng phụ")
-
-    cte_blocks = [
-        f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"
-    ]
-    if has_sec_join:
-        cte_blocks.append(f"sec as (\n    select * from {{{{ ref('{join_model}') }}}}\n)")
-
-    select_lines = [f"        base.{quote_ident(grain_column, db_type)}"]
+    sec_joins = _normalize_sec_joins(joins, join_model, join_left_col, join_right_col)
+    cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
     join_clauses: list[str] = []
-    if has_sec_join:
-        join_clauses.append(
-            f"    left join sec\n"
-            f"        on base.{quote_ident(join_left_col, db_type)} = "
-            f"sec.{quote_ident(join_right_col, db_type)}"
-        )
+    sec_alias_map: dict[str, str] = {}
 
-    # Dimension lookups -> clean surrogate keys
+    for idx, sj in enumerate(sec_joins, start=1):
+        s_model = validate_identifier(str(sj.get("model") or ""), "bảng staging phụ")
+        s_left = validate_identifier(str(sj.get("left_col") or ""), "cột nối bảng chính")
+        s_right = validate_identifier(str(sj.get("right_col") or ""), "cột nối bảng phụ")
+        alias = "sec" if idx == 1 else f"sec{idx}"
+        sec_alias_map[s_model] = alias
+        cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{s_model}') }}}}\n)")
+
+        on_parts = [f"base.{quote_ident(s_left, db_type)} = {alias}.{quote_ident(s_right, db_type)}"]
+        c_col = str(sj.get("constant_col") or "").strip()
+        c_val = str(sj.get("constant_value") or "").strip()
+        if c_col and c_val:
+            validate_identifier(c_col, "cột điều kiện hằng số")
+            side = alias if str(sj.get("constant_side") or "base") == "right" else "base"
+            on_parts.append(f"{side}.{quote_ident(c_col, db_type)} = {safe_sql_literal(c_val)}")
+        join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
+
+    select_lines = [f"        base.{quote_ident(g, db_type)}" for g in grains]
+    grain_set = set(grains)
+
+    # Dimension lookups (supports Polymorphic constant condition + Orphan FK COALESCE(..., '-1'))
     for idx, lk in enumerate(dim_lookups or [], start=1):
         dim_model = validate_identifier(str(lk.get("dim_model") or ""), "bảng Dimension")
         dim_key = validate_identifier(str(lk.get("dim_key") or ""), "khóa Dimension")
         dim_sk = validate_identifier(str(lk.get("dim_sk") or f"{dim_model[4:]}_sk"), "khóa SK")
         fact_fk = validate_identifier(str(lk.get("fact_fk") or ""), "khóa nối Fact")
-        fk_src = "sec" if (has_sec_join and str(lk.get("fk_source") or "base") == "sec") else "base"
+        raw_src = str(lk.get("fk_source") or "base")
+        if raw_src == "sec" and sec_joins:
+            fk_src = "sec"
+        elif raw_src in sec_alias_map:
+            fk_src = sec_alias_map[raw_src]
+        else:
+            fk_src = "base"
 
         alias = f"d{idx}"
         cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{dim_model}') }}}}\n)")
-        join_clauses.append(
-            f"    left join {alias}\n"
-            f"        on {fk_src}.{quote_ident(fact_fk, db_type)} = {alias}.{quote_ident(dim_key, db_type)}"
-        )
-        select_lines.append(f"        {alias}.{quote_ident(dim_sk, db_type)}")
+        on_parts = [f"{fk_src}.{quote_ident(fact_fk, db_type)} = {alias}.{quote_ident(dim_key, db_type)}"]
+
+        # Optional Polymorphic condition (e.g. AND base."class_name" = 'User')
+        poly_col = str(lk.get("constant_col") or "").strip()
+        poly_val = str(lk.get("constant_value") or "").strip()
+        if poly_col and poly_val:
+            validate_identifier(poly_col, "cột loại Polymorphic")
+            on_parts.append(f"{fk_src}.{quote_ident(poly_col, db_type)} = {safe_sql_literal(poly_val)}")
+
+        join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
+
+        q_sk = quote_ident(dim_sk, db_type)
+        if coalesce_unknown_sk:
+            select_lines.append(f"        coalesce({alias}.{q_sk}, '-1') as {q_sk}")
+        else:
+            select_lines.append(f"        {alias}.{q_sk}")
 
     if event_date_column:
         validate_identifier(event_date_column, "cột ngày sự kiện")
-        ed_src = "sec" if (has_sec_join and event_date_source == "sec") else "base"
+        ed_src = "sec" if (sec_joins and event_date_source == "sec") else "base"
         select_lines.append(f"        {ed_src}.{quote_ident(event_date_column, db_type)}")
 
     for col in clean_measures:
-        if col != grain_column:
+        if col not in grain_set:
             select_lines.append(f"        base.{quote_ident(col, db_type)}")
 
     for extra in (extra_columns or []):
@@ -132,7 +171,8 @@ def build_fact_sql(
 
     return {
         "model_name": fct_name,
-        "grain_column": grain_column,
+        "grain_column": grains[0],
+        "grain_columns": grains,
         "sql": sql,
         "validation": check,
     }
@@ -142,7 +182,8 @@ def save_fact_model(
     *,
     project_dir: Path,
     model_name: str,
-    grain_column: str,
+    grain_column: str = "",
+    grain_columns: list[str] | None = None,
     sql: str,
     description: str = "",
 ) -> dict[str, str]:
@@ -151,11 +192,22 @@ def save_fact_model(
     sql_path.parent.mkdir(parents=True, exist_ok=True)
     sql_path.write_text(sql, encoding="utf-8")
 
+    grains = [g for g in (grain_columns or ([grain_column] if grain_column else [])) if g]
+    yml_cols: list[dict[str, Any]] = []
+    combo_unique: list[str] = []
+    if len(grains) == 1:
+        yml_cols.append({"name": grains[0], "tests": ["unique", "not_null"]})
+    elif len(grains) >= 2:
+        combo_unique = grains
+        for g in grains:
+            yml_cols.append({"name": g, "tests": ["not_null"]})
+
     yml_path = upsert_model_yml(
         project_dir / "models" / "marts" / "_marts.yml",
         model_name=model_name,
         description=description or f"Bảng giao dịch / chỉ số {model_name}",
-        columns=[{"name": grain_column, "tests": ["unique", "not_null"]}],
+        columns=yml_cols,
+        composite_unique_columns=combo_unique,
     )
     return {
         "model_name": model_name,

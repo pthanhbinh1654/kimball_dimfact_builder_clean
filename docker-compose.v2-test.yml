@@ -11,6 +11,7 @@ services:
       - "127.0.0.1:5440:5432"
     volumes:
       - ./docker/v2_seed_postgres.sql:/docker-entrypoint-initdb.d/01_seed.sql:ro
+      - ./docker/v2_seed_messy_postgres.sql:/docker-entrypoint-initdb.d/02_seed_messy.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dimfact_v2 -d shop_analytics"]
       interval: 5s
@@ -30,6 +31,7 @@ services:
       - "127.0.0.1:3309:3306"
     volumes:
       - ./docker/v2_seed_mysql.sql:/docker-entrypoint-initdb.d/01_seed.sql:ro
+      - ./docker/v2_seed_messy_mysql.sql:/docker-entrypoint-initdb.d/02_seed_messy.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-udimfact_v2", "-pdimfact_v2_dev"]
       interval: 5s

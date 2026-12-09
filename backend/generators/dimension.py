@@ -1,4 +1,4 @@
-"""Standard dbt Dimension (SCD1) and 1-click dim_date generators."""
+"""Standard dbt Dimension (SCD1) with Composite BK, Multi/Polymorphic Joins, and dim_date."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 from backend.adapters.dialects import get_dialect, quote_ident
 from backend.generators.sources_yml import upsert_model_yml
-from backend.security import to_snake_case, validate_identifier
+from backend.security import safe_sql_literal, to_snake_case, validate_identifier
 from backend.services.sql_analyzer import validate_sql
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -22,11 +22,32 @@ def normalize_dim_name(raw_name: str) -> str:
     return validate_identifier(name, "dimension")
 
 
+def _normalize_joins(
+    joins: list[dict[str, Any]] | None,
+    join_model: str,
+    join_left_col: str,
+    join_right_col: str,
+    join_attributes: list[str] | None,
+) -> list[dict[str, Any]]:
+    items = [j for j in (joins or []) if isinstance(j, dict) and j.get("model")]
+    if not items and join_model and join_left_col and join_right_col:
+        items = [
+            {
+                "model": join_model,
+                "left_col": join_left_col,
+                "right_col": join_right_col,
+                "attributes": list(join_attributes or []),
+            }
+        ]
+    return items
+
+
 def build_dimension_sql(
     *,
     name: str,
     staging_model: str,
-    business_key: str,
+    business_key: str = "",
+    business_keys: list[str] | None = None,
     attributes: list[str],
     db_type: str,
     target_schema: str = "analytics_dw",
@@ -34,80 +55,78 @@ def build_dimension_sql(
     join_left_col: str = "",
     join_right_col: str = "",
     join_attributes: list[str] | None = None,
+    joins: list[dict[str, Any]] | None = None,
     include_unknown_row: bool = False,
 ) -> dict[str, Any]:
-    """Generate a clean ~35-line standard dbt Dimension (SCD1) SQL model."""
+    """Generate clean standard dbt Dimension SQL supporting Composite BK, Multi-Joins & Unknown -1."""
     dim_name = normalize_dim_name(name)
     validate_identifier(staging_model, "staging_model")
-    validate_identifier(business_key, "khóa nghiệp vụ")
     validate_identifier(target_schema, "target_schema")
 
-    clean_attrs = [validate_identifier(a, "thuộc tính") for a in attributes if a and a != business_key]
-    clean_attrs = list(dict.fromkeys(clean_attrs))
+    bks_raw = business_keys if (business_keys and len(business_keys) > 0) else ([business_key] if business_key else [])
+    bks = list(dict.fromkeys(validate_identifier(k, "khóa nghiệp vụ") for k in bks_raw if str(k).strip()))
+    if not bks:
+        raise ValueError("Dimension cần ít nhất 1 cột Khóa nghiệp vụ (Business Key).")
+
+    bk_set = set(bks)
+    clean_attrs = list(dict.fromkeys(validate_identifier(a, "thuộc tính") for a in attributes if a and a not in bk_set))
     sk_col = f"{dim_name[4:]}_sk"
-
-    has_join = bool(join_model and join_left_col and join_right_col)
-    clean_join_attrs: list[str] = []
-    if has_join:
-        validate_identifier(join_model, "bảng phụ")
-        validate_identifier(join_left_col, "cột nối bảng chính")
-        validate_identifier(join_right_col, "cột nối bảng phụ")
-        clean_join_attrs = [
-            validate_identifier(a, "thuộc tính bảng phụ")
-            for a in (join_attributes or [])
-            if a and a != business_key and a not in clean_attrs
-        ]
-        clean_join_attrs = list(dict.fromkeys(clean_join_attrs))
-
-    q_bk = quote_ident(business_key, db_type)
     q_sk = quote_ident(sk_col, db_type)
 
-    select_lines = [
-        f"        {{{{ dbt_utils.generate_surrogate_key(['base.{business_key}']) }}}} as {q_sk}",
-        f"        base.{q_bk}",
-    ]
+    sk_inputs = ", ".join(f"'base.{k}'" for k in bks)
+    select_lines = [f"        {{{{ dbt_utils.generate_surrogate_key([{sk_inputs}]) }}}} as {q_sk}"]
+    for k in bks:
+        select_lines.append(f"        base.{quote_ident(k, db_type)}")
     for col in clean_attrs:
         select_lines.append(f"        base.{quote_ident(col, db_type)}")
-    for col in clean_join_attrs:
-        select_lines.append(f"        joined.{quote_ident(col, db_type)}")
 
-    join_cte = ""
-    join_clause = ""
-    if has_join:
-        join_cte = (
-            f",\n\njoined as (\n"
-            f"    select * from {{{{ ref('{join_model}') }}}}\n"
-            f")"
-        )
-        join_clause = (
-            f"\n    left join joined\n"
-            f"        on base.{quote_ident(join_left_col, db_type)} = "
-            f"joined.{quote_ident(join_right_col, db_type)}"
-        )
+    used_out = {sk_col, *bks, *clean_attrs}
+    join_items = _normalize_joins(joins, join_model, join_left_col, join_right_col, join_attributes)
+    cte_blocks = [f"base as (\n    select * from {{{{ ref('{staging_model}') }}}}\n)"]
+    join_clauses: list[str] = []
+
+    for idx, j in enumerate(join_items, start=1):
+        j_model = validate_identifier(str(j.get("model") or ""), "bảng phụ")
+        j_left = validate_identifier(str(j.get("left_col") or ""), "cột nối bảng chính")
+        j_right = validate_identifier(str(j.get("right_col") or ""), "cột nối bảng phụ")
+        alias = f"j{idx}"
+        cte_blocks.append(f"{alias} as (\n    select * from {{{{ ref('{j_model}') }}}}\n)")
+
+        on_parts = [f"base.{quote_ident(j_left, db_type)} = {alias}.{quote_ident(j_right, db_type)}"]
+        const_col = str(j.get("constant_col") or "").strip()
+        const_val = str(j.get("constant_value") or "").strip()
+        if const_col and const_val:
+            validate_identifier(const_col, "cột điều kiện hằng số")
+            side = alias if str(j.get("constant_side") or "base") == "right" else "base"
+            on_parts.append(f"{side}.{quote_ident(const_col, db_type)} = {safe_sql_literal(const_val)}")
+        join_clauses.append(f"    left join {alias}\n        on {' and '.join(on_parts)}")
+
+        for a in (j.get("attributes") or []):
+            col = validate_identifier(str(a), "thuộc tính bảng phụ")
+            if col not in used_out:
+                select_lines.append(f"        {alias}.{quote_ident(col, db_type)}")
+                used_out.add(col)
+
+    joins_sql = ("\n" + "\n".join(join_clauses)) if join_clauses else ""
+    cte_blocks.append(
+        "final as (\n"
+        "    select\n"
+        f"{',\n'.join(select_lines)}\n"
+        f"    from base{joins_sql}\n"
+        ")"
+    )
 
     final_select = "select * from final"
     if include_unknown_row:
-        unk_vals = ["'-1'", "null"] + ["null"] * (len(clean_attrs) + len(clean_join_attrs))
-        unk_select = ", ".join(unk_vals)
-        final_select = (
-            f"select * from final\n"
-            f"union all\n"
-            f"select {unk_select}"
-        )
+        unk_vals = ["'-1'"] + ["null"] * (len(select_lines) - 1)
+        final_select = f"select * from final\nunion all\nselect {', '.join(unk_vals)}"
 
     sql = (
         f"{{{{ config(\n"
         f"    materialized='table',\n"
         f"    schema='{target_schema}'\n"
         f") }}}}\n\n"
-        f"with base as (\n"
-        f"    select * from {{{{ ref('{staging_model}') }}}}\n"
-        f"){join_cte},\n\n"
-        f"final as (\n"
-        f"    select\n"
-        f"{',\n'.join(select_lines)}\n"
-        f"    from base{join_clause}\n"
-        f")\n\n"
+        f"with {',\n\n'.join(cte_blocks)}\n\n"
         f"{final_select}\n"
     )
 
@@ -118,7 +137,9 @@ def build_dimension_sql(
     return {
         "model_name": dim_name,
         "surrogate_key": sk_col,
-        "business_key": business_key,
+        "business_key": bks[0],
+        "business_keys": bks,
+        "include_unknown_row": include_unknown_row,
         "sql": sql,
         "validation": check,
     }
@@ -205,6 +226,8 @@ def build_dim_date_sql(
         "model_name": "dim_date",
         "surrogate_key": "date_sk",
         "business_key": "full_date",
+        "business_keys": ["full_date"],
+        "include_unknown_row": False,
         "sql": sql,
         "validation": check,
     }
@@ -215,7 +238,9 @@ def save_dimension_model(
     project_dir: Path,
     model_name: str,
     surrogate_key: str,
-    business_key: str,
+    business_key: str = "",
+    business_keys: list[str] | None = None,
+    include_unknown_row: bool = False,
     sql: str,
     description: str = "",
 ) -> dict[str, str]:
@@ -224,15 +249,23 @@ def save_dimension_model(
     sql_path.parent.mkdir(parents=True, exist_ok=True)
     sql_path.write_text(sql, encoding="utf-8")
 
+    bks = [k for k in (business_keys or ([business_key] if business_key else [])) if k and k != surrogate_key]
     yml_cols = [{"name": surrogate_key, "tests": ["unique", "not_null"]}]
-    if business_key and business_key != surrogate_key:
-        yml_cols.append({"name": business_key, "tests": ["unique", "not_null"]})
+    combo_unique: list[str] = []
+    if len(bks) == 1:
+        yml_cols.append({"name": bks[0], "tests": ["unique"] if include_unknown_row else ["unique", "not_null"]})
+    elif len(bks) >= 2:
+        combo_unique = bks
+        if not include_unknown_row:
+            for k in bks:
+                yml_cols.append({"name": k, "tests": ["not_null"]})
 
     yml_path = upsert_model_yml(
         project_dir / "models" / "marts" / "_marts.yml",
         model_name=model_name,
         description=description or f"Bảng danh mục {model_name}",
         columns=yml_cols,
+        composite_unique_columns=combo_unique,
     )
     return {
         "model_name": model_name,

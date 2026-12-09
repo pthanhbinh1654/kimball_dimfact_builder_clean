@@ -1,28 +1,24 @@
-"""Screen 2 API — Models: bulk Staging, Dimension (+ dim_date), Fact, and smart join hints."""
+"""Screen 2 API — Models: bulk Staging (Dedup/Soft-Delete), Dimension, Fact, and smart/polymorphic joins."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from flask import Blueprint, jsonify, request
 
 from backend.adapters.db_inspector import inspect_table
 from backend.config import app_state, get_dbt_project_dir
-from backend.generators.dimension import (
-    build_dim_date_sql,
-    build_dimension_sql,
-    save_dimension_model,
-)
+from backend.generators.dimension import build_dim_date_sql, build_dimension_sql, save_dimension_model
 from backend.generators.fact import build_fact_sql, save_fact_model
-from backend.generators.sources_yml import remove_model_from_yml
-from backend.generators.staging import (
-    build_staging_sql,
-    default_staging_name,
-    save_staging_model,
+from backend.generators.staging import build_staging_sql, save_staging_model
+from backend.routers._model_helpers import (
+    build_dim_kwargs,
+    build_fact_kwargs,
+    scan_project_models,
+    suggest_dim_lookups,
 )
 from backend.security import safe_resolve_path, sanitize_error, to_snake_case, validate_identifier
-from backend.services.sql_analyzer import extract_model_dependencies, validate_sql
+from backend.services.sql_analyzer import validate_sql
 
 bp = Blueprint("models", __name__, url_prefix="/api/models")
 
@@ -40,37 +36,9 @@ def _active_schemas() -> tuple[str, str]:
     )
 
 
-def _scan_models(project_dir: Path, db_type: str) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for layer in ("staging", "marts"):
-        folder = project_dir / "models" / layer
-        if not folder.exists():
-            continue
-        for path in sorted(folder.glob("*.sql")):
-            sql_text = path.read_text(encoding="utf-8")
-            sources, refs = extract_model_dependencies(sql_text)
-            check = validate_sql(sql_text, db_type)
-            kind = "staging" if layer == "staging" else ("fact" if path.stem.startswith("fct_") else "dimension")
-            items.append(
-                {
-                    "name": path.stem,
-                    "layer": layer,
-                    "kind": kind,
-                    "path": f"models/{layer}/{path.name}",
-                    "lines": len(sql_text.splitlines()),
-                    "columns": check["output_columns"],
-                    "sources": [f"{s}.{t}" for s, t in sources],
-                    "refs": refs,
-                    "sql_valid": check["valid"],
-                }
-            )
-    return items
-
-
 @bp.get("")
 def list_models():
-    project_dir = get_dbt_project_dir()
-    items = _scan_models(project_dir, _active_db_type())
+    items = scan_project_models(get_dbt_project_dir(), _active_db_type())
     return jsonify({"models": items, "count": len(items)})
 
 
@@ -80,8 +48,7 @@ def get_model(layer: str, name: str):
         return jsonify({"error": "Layer không hợp lệ (chỉ hỗ trợ staging hoặc marts)."}), 400
     try:
         validate_identifier(name, "model")
-        project_dir = get_dbt_project_dir()
-        target = safe_resolve_path(project_dir / "models", f"{layer}/{name}.sql")
+        target = safe_resolve_path(get_dbt_project_dir() / "models", f"{layer}/{name}.sql")
         if not target.exists():
             return jsonify({"error": f"Không tìm thấy model '{name}'."}), 404
         sql_text = target.read_text(encoding="utf-8")
@@ -106,13 +73,10 @@ def delete_model(layer: str, name: str):
         return jsonify({"error": "Layer không hợp lệ."}), 400
     try:
         validate_identifier(name, "model")
-        project_dir = get_dbt_project_dir()
-        target = safe_resolve_path(project_dir / "models", f"{layer}/{name}.sql")
+        target = safe_resolve_path(get_dbt_project_dir() / "models", f"{layer}/{name}.sql")
         if not target.exists():
             return jsonify({"error": f"Model '{name}' không tồn tại."}), 404
         target.unlink()
-        yml_name = "_stg.yml" if layer == "staging" else "_marts.yml"
-        remove_model_from_yml(project_dir / "models" / layer / yml_name, name)
         return jsonify({"success": True, "deleted": f"models/{layer}/{name}.sql"})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -132,6 +96,10 @@ def preview_staging():
             materialized=str(data.get("materialized") or "view"),
             where_clause=str(data.get("where_clause") or ""),
             normalize_snake_case=bool(data.get("normalize_snake_case", True)),
+            dedup_keys=list(data.get("dedup_keys") or []),
+            dedup_order_by=str(data.get("dedup_order_by") or ""),
+            soft_delete_column=str(data.get("soft_delete_column") or ""),
+            filter_deleted=bool(data.get("filter_deleted", False)),
         )
         return jsonify({"success": True, **result})
     except ValueError as exc:
@@ -140,7 +108,7 @@ def preview_staging():
 
 @bp.post("/staging/generate-bulk")
 def generate_bulk_staging():
-    """Generate clean Staging models + _sources.yml + _stg.yml for multiple tables in 1 click."""
+    """Generate clean Staging models + _sources.yml + _stg.yml (supports Dedup, Soft Delete, Composite PK)."""
     engine = app_state.get_engine()
     conn = app_state.get_connection()
     if engine is None or conn is None:
@@ -149,7 +117,7 @@ def generate_bulk_staging():
     data: dict[str, Any] = request.get_json(silent=True) or {}
     schema = str(data.get("source_schema") or conn.get("source_schema") or "").strip()
     source_name = to_snake_case(str(data.get("source_name") or schema or "raw"))
-    tables: list[dict[str, Any]] = list(data.get("tables") or [])
+    tables: list[Any] = list(data.get("tables") or [])
     if not tables:
         return jsonify({"error": "Vui lòng chọn ít nhất 1 bảng nguồn."}), 400
 
@@ -157,15 +125,47 @@ def generate_bulk_staging():
     materialized = str(data.get("materialized") or "view")
     normalize_snake = bool(data.get("normalize_snake_case", True))
     add_pk_tests = bool(data.get("add_pk_tests", True))
+    auto_dedup = bool(data.get("auto_dedup", False))
+    detect_soft_delete = bool(data.get("detect_soft_delete", True))
+    filter_deleted = bool(data.get("filter_deleted", False))
+
     project_dir = get_dbt_project_dir()
     created: list[dict[str, Any]] = []
 
     try:
         for item in tables:
-            tname = str(item.get("name") or item) if isinstance(item, dict) else str(item)
+            is_dict = isinstance(item, dict)
+            tname = str(item.get("name") or item) if is_dict else str(item)
             meta = inspect_table(engine, conn["db_type"], schema, tname)
-            cols = item.get("columns") if (isinstance(item, dict) and item.get("columns")) else meta["columns"]
-            where_clause = str(item.get("where_clause") or "") if isinstance(item, dict) else ""
+            cols = item.get("columns") if (is_dict and item.get("columns")) else meta["columns"]
+            where_clause = str(item.get("where_clause") or "") if is_dict else ""
+
+            pk_raw_list: list[str] = []
+            if is_dict and item.get("pk_columns"):
+                pk_raw_list = [str(x) for x in item["pk_columns"] if str(x).strip()]
+            elif is_dict and item.get("pk_column"):
+                pk_raw_list = [str(item["pk_column"])]
+            elif meta.get("primary_keys"):
+                pk_raw_list = list(meta["primary_keys"])
+            elif meta.get("suggested_pks"):
+                pk_raw_list = list(meta["suggested_pks"])
+            elif meta.get("suggested_pk"):
+                pk_raw_list = [str(meta["suggested_pk"])]
+
+            dedup_keys: list[str] = []
+            dedup_order = ""
+            if is_dict and item.get("dedup_keys"):
+                dedup_keys = [str(x) for x in item["dedup_keys"] if str(x).strip()]
+                dedup_order = str(item.get("dedup_order_by") or meta.get("suggested_date") or "")
+            elif auto_dedup and pk_raw_list:
+                dedup_keys = list(pk_raw_list)
+                dedup_order = str(meta.get("suggested_date") or "")
+
+            sd_col = ""
+            if is_dict and item.get("soft_delete_column"):
+                sd_col = str(item["soft_delete_column"])
+            elif detect_soft_delete and meta.get("suggested_soft_delete"):
+                sd_col = str(meta["suggested_soft_delete"])
 
             built = build_staging_sql(
                 source_name=source_name,
@@ -176,9 +176,17 @@ def generate_bulk_staging():
                 materialized=materialized,
                 where_clause=where_clause,
                 normalize_snake_case=normalize_snake,
+                dedup_keys=dedup_keys,
+                dedup_order_by=dedup_order,
+                soft_delete_column=sd_col,
+                filter_deleted=bool(item.get("filter_deleted", filter_deleted)) if is_dict else filter_deleted,
             )
-            pk_raw = (item.get("pk_column") if isinstance(item, dict) else None) or meta.get("suggested_pk") or ""
-            pk_out = to_snake_case(pk_raw) if (pk_raw and normalize_snake) else pk_raw
+
+            pk_out_list = [
+                (to_snake_case(p) if normalize_snake else p)
+                for p in pk_raw_list
+                if (to_snake_case(p) if normalize_snake else p) in built["output_columns"]
+            ]
             saved = save_staging_model(
                 project_dir=project_dir,
                 source_name=source_name,
@@ -186,7 +194,7 @@ def generate_bulk_staging():
                 table_name=tname,
                 model_name=built["model_name"],
                 sql=built["sql"],
-                pk_column=pk_out if (add_pk_tests and pk_out in built["output_columns"]) else "",
+                pk_columns=pk_out_list if add_pk_tests else [],
             )
             created.append({**saved, "sql": built["sql"], "columns": built["output_columns"]})
 
@@ -197,48 +205,12 @@ def generate_bulk_staging():
         return jsonify({"error": sanitize_error(exc)}), 500
 
 
-def _dim_kwargs(data: dict[str, Any]) -> dict[str, Any]:
-    _, dw_schema = _active_schemas()
-    return {
-        "name": str(data.get("name") or ""),
-        "staging_model": str(data.get("staging_model") or ""),
-        "business_key": str(data.get("business_key") or ""),
-        "attributes": list(data.get("attributes") or []),
-        "db_type": _active_db_type(),
-        "target_schema": str(data.get("target_schema") or dw_schema),
-        "join_model": str(data.get("join_model") or ""),
-        "join_left_col": str(data.get("join_left_col") or ""),
-        "join_right_col": str(data.get("join_right_col") or ""),
-        "join_attributes": list(data.get("join_attributes") or []),
-        "include_unknown_row": bool(data.get("include_unknown_row", False)),
-    }
-
-
-def _fact_kwargs(data: dict[str, Any]) -> dict[str, Any]:
-    _, dw_schema = _active_schemas()
-    return {
-        "name": str(data.get("name") or ""),
-        "staging_model": str(data.get("staging_model") or ""),
-        "grain_column": str(data.get("grain_column") or ""),
-        "measures": list(data.get("measures") or []),
-        "db_type": _active_db_type(),
-        "target_schema": str(data.get("target_schema") or dw_schema),
-        "event_date_column": str(data.get("event_date_column") or ""),
-        "event_date_source": str(data.get("event_date_source") or "base"),
-        "join_model": str(data.get("join_model") or ""),
-        "join_left_col": str(data.get("join_left_col") or ""),
-        "join_right_col": str(data.get("join_right_col") or ""),
-        "extra_columns": list(data.get("extra_columns") or []),
-        "dim_lookups": list(data.get("dim_lookups") or []),
-        "where_clause": str(data.get("where_clause") or ""),
-    }
-
-
 @bp.post("/dimension/preview")
 def preview_dimension():
     data: dict[str, Any] = request.get_json(silent=True) or {}
+    _, dw_schema = _active_schemas()
     try:
-        return jsonify({"success": True, **build_dimension_sql(**_dim_kwargs(data))})
+        return jsonify({"success": True, **build_dimension_sql(**build_dim_kwargs(data, _active_db_type(), dw_schema))})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -246,13 +218,15 @@ def preview_dimension():
 @bp.post("/dimension/save")
 def save_dimension():
     data: dict[str, Any] = request.get_json(silent=True) or {}
+    _, dw_schema = _active_schemas()
     try:
-        res = build_dimension_sql(**_dim_kwargs(data))
+        res = build_dimension_sql(**build_dim_kwargs(data, _active_db_type(), dw_schema))
         saved = save_dimension_model(
             project_dir=get_dbt_project_dir(),
             model_name=res["model_name"],
             surrogate_key=res["surrogate_key"],
-            business_key=res["business_key"],
+            business_keys=res["business_keys"],
+            include_unknown_row=res["include_unknown_row"],
             sql=res["sql"],
         )
         return jsonify({"success": True, **res, **saved})
@@ -275,7 +249,7 @@ def create_dim_date():
             project_dir=get_dbt_project_dir(),
             model_name=res["model_name"],
             surrogate_key=res["surrogate_key"],
-            business_key=res["business_key"],
+            business_keys=res["business_keys"],
             sql=res["sql"],
             description="Bảng chiều thời gian chuẩn (dim_date)",
         )
@@ -287,8 +261,9 @@ def create_dim_date():
 @bp.post("/fact/preview")
 def preview_fact():
     data: dict[str, Any] = request.get_json(silent=True) or {}
+    _, dw_schema = _active_schemas()
     try:
-        return jsonify({"success": True, **build_fact_sql(**_fact_kwargs(data))})
+        return jsonify({"success": True, **build_fact_sql(**build_fact_kwargs(data, _active_db_type(), dw_schema))})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -296,12 +271,13 @@ def preview_fact():
 @bp.post("/fact/save")
 def save_fact():
     data: dict[str, Any] = request.get_json(silent=True) or {}
+    _, dw_schema = _active_schemas()
     try:
-        res = build_fact_sql(**_fact_kwargs(data))
+        res = build_fact_sql(**build_fact_kwargs(data, _active_db_type(), dw_schema))
         saved = save_fact_model(
             project_dir=get_dbt_project_dir(),
             model_name=res["model_name"],
-            grain_column=res["grain_column"],
+            grain_columns=res["grain_columns"],
             sql=res["sql"],
         )
         return jsonify({"success": True, **res, **saved})
@@ -311,35 +287,14 @@ def save_fact():
 
 @bp.get("/suggest-joins")
 def suggest_joins():
-    """Auto-suggest existing Dimension lookups matching columns of a Staging model."""
+    """Auto-suggest standard FK AND Polymorphic Dimension lookups for a Staging model."""
     stg_name = (request.args.get("staging_model") or "").strip()
     sec_name = (request.args.get("join_model") or "").strip()
-    project_dir = get_dbt_project_dir()
-    db_type = _active_db_type()
-    all_models = _scan_models(project_dir, db_type)
-
-    stg = next((m for m in all_models if m["name"] == stg_name), None)
-    sec = next((m for m in all_models if m["name"] == sec_name), None) if sec_name else None
-    base_cols = set(stg["columns"]) if stg else set()
-    sec_cols = set(sec["columns"]) if sec else set()
-
-    suggestions: list[dict[str, str]] = []
-    for m in all_models:
-        if m["kind"] != "dimension" or m["name"] == "dim_date":
-            continue
-        sk_col = next((c for c in m["columns"] if c.endswith("_sk")), f"{m['name'][4:]}_sk")
-        bk_col = next((c for c in m["columns"] if c != sk_col), "")
-        if not bk_col:
-            continue
-        fk_src = "base" if bk_col in base_cols else ("sec" if bk_col in sec_cols else "")
-        if fk_src:
-            suggestions.append(
-                {
-                    "dim_model": m["name"],
-                    "dim_key": bk_col,
-                    "dim_sk": sk_col,
-                    "fact_fk": bk_col,
-                    "fk_source": fk_src,
-                }
-            )
-    return jsonify({"suggestions": suggestions})
+    result = suggest_dim_lookups(
+        project_dir=get_dbt_project_dir(),
+        db_type=_active_db_type(),
+        engine=app_state.get_engine(),
+        stg_name=stg_name,
+        sec_name=sec_name,
+    )
+    return jsonify(result)

@@ -9,25 +9,29 @@ defineProps<{
   selectedTables?: string[]
   normalizeSnake?: boolean
   addPkTests?: boolean
+  autoDedup?: boolean
+  detectSoftDelete?: boolean
   // Dimension visual props
   dimName?: string
   dimStaging?: string
-  dimBk?: string
+  dimBks?: string[]
   dimAttrs?: string[]
   dimJoinModel?: string
   dimJoinLeft?: string
   dimJoinRight?: string
   dimJoinAttrs?: string[]
+  dimUnknownRow?: boolean
   // Fact visual props
   fctName?: string
   fctStaging?: string
-  fctGrain?: string
+  fctGrains?: string[]
   fctMeasures?: string[]
   fctJoinModel?: string
   fctJoinLeft?: string
   fctJoinRight?: string
   fctEventDate?: string
   fctLookups?: DimLookup[]
+  fctCoalesceUnknown?: boolean
 }>()
 </script>
 
@@ -47,7 +51,9 @@ defineProps<{
         <span>↓</span>
         <span class="bp-rule">
           {{ normalizeSnake ? 'Chuẩn hóa snake_case' : 'Giữ tên gốc' }}
-          <template v-if="addPkTests"> · Kiểm tra unique &amp; not_null</template>
+          <template v-if="addPkTests"> · PK tests</template>
+          <template v-if="autoDedup"> · Loại trùng (Dedup)</template>
+          <template v-if="detectSoftDelete"> · Soft Delete</template>
         </span>
       </div>
 
@@ -93,9 +99,10 @@ defineProps<{
           </div>
           <div class="bp-cols">
             <span class="col-tag sk">🔑 {{ (dimName || 'dim_entity').replace(/^dim_/, '') }}_sk</span>
-            <span v-if="dimBk" class="col-tag key">📌 {{ dimBk }}</span>
+            <span v-if="dimBks?.length" class="col-tag key">📌 {{ dimBks.join(' + ') }}</span>
             <span v-for="c in (dimAttrs || [])" :key="c" class="col-tag">{{ c }}</span>
             <span v-for="c in (dimJoinAttrs || [])" :key="`j-${c}`" class="col-tag joined">+ {{ c }}</span>
+            <span v-if="dimUnknownRow" class="col-tag sk">+ Unknown (-1)</span>
           </div>
         </div>
       </template>
@@ -128,13 +135,24 @@ defineProps<{
           <div class="bp-arrow"><span>↓</span><span class="bp-rule">Nối lấy khóa kỹ thuật từ Dimension</span></div>
           <div class="bp-inputs">
             <div v-for="(lk, i) in fctLookups" :key="i" class="bp-node dim">
-              <small>{{ lk.fact_fk }} = {{ lk.dim_key }}</small>
+              <small>
+                {{ lk.fact_fk }} = {{ lk.dim_key }}
+                <template v-if="lk.constant_col && lk.constant_value">
+                  · {{ lk.constant_col }}='{{ lk.constant_value }}'
+                </template>
+              </small>
               <strong>{{ lk.dim_model }}</strong>
             </div>
           </div>
         </template>
 
-        <div class="bp-arrow"><span>↓</span><span class="bp-rule">Bảng sự kiện / chỉ số đầu ra</span></div>
+        <div class="bp-arrow">
+          <span>↓</span>
+          <span class="bp-rule">
+            Bảng sự kiện / chỉ số đầu ra
+            <template v-if="fctCoalesceUnknown && fctLookups?.length"> · Orphan → '-1'</template>
+          </span>
+        </div>
 
         <div class="bp-output fct">
           <div class="bp-out-head">
@@ -142,7 +160,7 @@ defineProps<{
             <span class="badge badge-warning">Fact</span>
           </div>
           <div class="bp-cols">
-            <span v-if="fctGrain" class="col-tag key">📌 Grain: {{ fctGrain }}</span>
+            <span v-if="fctGrains?.length" class="col-tag key">📌 Grain: {{ fctGrains.join(' + ') }}</span>
             <span v-for="(lk, i) in (fctLookups || [])" :key="`sk-${i}`" class="col-tag sk">
               🔗 {{ lk.dim_sk }}
             </span>

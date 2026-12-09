@@ -104,12 +104,15 @@ def run_dag_build(
             if t["model"] not in executed_set or t["model"] not in ref_schemas:
                 continue
             t0 = time.perf_counter()
-            failures, err = _execute_data_test(engine, db_type, ref_schemas[t["model"]], t["model"], t["column"], t["test"])
+            failures, err = _execute_data_test(
+                engine, db_type, ref_schemas[t["model"]], t["model"], t["columns"], t["test"]
+            )
             dur = round(time.perf_counter() - t0, 2)
             status = "pass" if (err is None and failures == 0) else "fail"
             failed = failed or status == "fail"
-            test_name = f"{t['test']}_{t['model']}_{t['column']}"
-            trec = {"name": test_name, "model": t["model"], "column": t["column"], "test": t["test"],
+            col_tag = "_".join(t["columns"])
+            test_name = f"{t['test']}_{t['model']}_{col_tag}"
+            trec = {"name": test_name, "model": t["model"], "column": col_tag, "test": t["test"],
                     "status": status, "failures": failures, "duration_sec": dur, "error": err}
             test_results.append(trec)
             msg = f"{status.upper()} test {test_name} (vi phạm: {failures})"
@@ -279,8 +282,8 @@ def _count_rows(engine: Engine, db_type: str, schema: str, name: str) -> int:
         return int(val or 0)
 
 
-def _load_yaml_tests(project_dir: Path) -> list[dict[str, str]]:
-    found: list[dict[str, str]] = []
+def _load_yaml_tests(project_dir: Path) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
     for yml_path in (
         project_dir / "models" / "staging" / "_stg.yml",
         project_dir / "models" / "marts" / "_marts.yml",
@@ -290,12 +293,18 @@ def _load_yaml_tests(project_dir: Path) -> list[dict[str, str]]:
         doc = yaml.safe_load(yml_path.read_text(encoding="utf-8")) or {}
         for m in doc.get("models", []) or []:
             mname = str(m.get("name") or "")
+            for mt in (m.get("data_tests") or m.get("tests") or []):
+                if isinstance(mt, dict) and "dbt_utils.unique_combination_of_columns" in mt:
+                    cfg = mt["dbt_utils.unique_combination_of_columns"] or {}
+                    args = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else cfg
+                    cols = [str(x) for x in (args.get("combination_of_columns") or []) if x]
+                    if len(cols) >= 2:
+                        found.append({"model": mname, "columns": cols, "test": "unique_combo"})
             for c in m.get("columns", []) or []:
                 cname = str(c.get("name") or "")
-                tests = c.get("data_tests") or c.get("tests") or []
-                for t in tests:
+                for t in (c.get("data_tests") or c.get("tests") or []):
                     if isinstance(t, str) and t in ("not_null", "unique"):
-                        found.append({"model": mname, "column": cname, "test": t})
+                        found.append({"model": mname, "columns": [cname], "test": t})
     return found
 
 
@@ -304,22 +313,24 @@ def _execute_data_test(
     db_type: str,
     schema: str,
     model: str,
-    column: str,
+    columns: list[str],
     test_type: str,
 ) -> tuple[int, str | None]:
     fqn = f"{quote_ident(schema, db_type)}.{quote_ident(model, db_type)}"
-    q_col = quote_ident(column, db_type)
+    q_cols = [quote_ident(c, db_type) for c in columns]
     try:
         with engine.connect() as conn:
             if test_type == "not_null":
-                sql = f"SELECT COUNT(*) FROM {fqn} WHERE {q_col} IS NULL"
+                sql = f"SELECT COUNT(*) FROM {fqn} WHERE {q_cols[0]} IS NULL"
+            elif test_type == "unique_combo":
+                csv = ", ".join(q_cols)
+                sql = f"SELECT COUNT(*) FROM (SELECT {csv} FROM {fqn} GROUP BY {csv} HAVING COUNT(*) > 1) dup"
             else:
                 sql = (
                     f"SELECT COUNT(*) FROM ("
-                    f"SELECT {q_col} FROM {fqn} WHERE {q_col} IS NOT NULL "
-                    f"GROUP BY {q_col} HAVING COUNT(*) > 1) dup"
+                    f"SELECT {q_cols[0]} FROM {fqn} WHERE {q_cols[0]} IS NOT NULL "
+                    f"GROUP BY {q_cols[0]} HAVING COUNT(*) > 1) dup"
                 )
-            failures = int(conn.execute(text(sql)).scalar() or 0)
-            return failures, None
+            return int(conn.execute(text(sql)).scalar() or 0), None
     except Exception as exc:
         return 1, str(exc)

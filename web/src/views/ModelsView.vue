@@ -21,6 +21,9 @@ const previewTitle = ref('Xem trước SQL')
 const selectedSourceTables = ref<string[]>([])
 const normalizeSnake = ref(true)
 const addPkTests = ref(true)
+const autoDedup = ref(false)
+const detectSoftDelete = ref(true)
+const filterDeleted = ref(false)
 const stgSourceName = ref('shop')
 const stgMaterialized = ref<'view' | 'table'>('view')
 
@@ -28,17 +31,21 @@ const stgMaterialized = ref<'view' | 'table'>('view')
 const dimStaging = ref('')
 const dimName = ref('')
 const dimBk = ref('')
+const dimExtraBks = ref<string[]>([])
 const dimAttrs = ref<string[]>([])
 const dimJoinModel = ref('')
 const dimJoinLeft = ref('')
 const dimJoinRight = ref('')
+const dimJoinConstCol = ref('')
+const dimJoinConstVal = ref('')
 const dimJoinAttrs = ref<string[]>([])
-const dimUnknownRow = ref(false)
+const dimUnknownRow = ref(true)
 
 // --- Tab C: Fact ---
 const fctStaging = ref('')
 const fctName = ref('')
 const fctGrain = ref('')
+const fctExtraGrains = ref<string[]>([])
 const fctMeasures = ref<string[]>([])
 const fctJoinModel = ref('')
 const fctJoinLeft = ref('')
@@ -46,7 +53,11 @@ const fctJoinRight = ref('')
 const fctEventDate = ref('')
 const fctEventDateSource = ref<'base' | 'sec'>('base')
 const fctLookups = ref<DimLookup[]>([])
+const fctCoalesceUnknown = ref(true)
 const fctWhere = ref('')
+
+const dimAllBks = computed(() => [dimBk.value, ...dimExtraBks.value].filter(Boolean))
+const fctAllGrains = computed(() => [fctGrain.value, ...fctExtraGrains.value].filter(Boolean))
 
 const stagingModels = computed(() => studio.models.filter((m) => m.layer === 'staging'))
 const dimModels = computed(() => studio.models.filter((m) => m.kind === 'dimension'))
@@ -60,9 +71,7 @@ const fctJoinCols = computed(() => stagingModels.value.find((m) => m.name === fc
 watch(
   () => studio.tables,
   (list) => {
-    if (selectedSourceTables.value.length === 0 && list.length > 0) {
-      selectedSourceTables.value = list.filter((t) => t.kind === 'table').map((t) => t.name)
-    }
+    selectedSourceTables.value = list.filter((t) => t.kind === 'table').map((t) => t.name)
   },
   { immediate: true },
 )
@@ -84,6 +93,7 @@ watch(dimStaging, (name) => {
   dimName.value = `dim_${entity}`
   const pk = m.columns.find((c) => c === 'id' || c.endsWith('_id')) || m.columns[0] || ''
   dimBk.value = pk
+  dimExtraBks.value = []
   dimAttrs.value = m.columns.filter((c) => c !== pk)
 })
 
@@ -106,15 +116,22 @@ watch(fctStaging, async (name) => {
   if (!m) return
   const entity = name.includes('__') ? name.split('__').slice(1).join('_') : name.replace(/^stg_/, '')
   fctName.value = `fct_${entity}`
-  const pk = m.columns.find((c) => c === 'id' || c.endsWith('_id')) || m.columns[0] || ''
-  fctGrain.value = pk
+  const entitySing = entity.replace(/s$/, '')
+  const exactPk = m.columns.find((c) => c === 'id' || c === `${entitySing}_id` || c === `${entitySing.split('_').pop()}_id`)
+  const c0 = m.columns[0] || ''
+  const c1 = m.columns[1] || ''
+  const isCombo = !exactPk && /(_code|_id|_no)$/.test(c0) && /(_no|_seq|_line|_item)$/.test(c1)
+  fctGrain.value = exactPk || c0
+  fctExtraGrains.value = isCombo ? [c1] : []
+  const grainSet = new Set([fctGrain.value, ...fctExtraGrains.value])
   fctMeasures.value = m.columns.filter(
     (c) =>
-      c !== pk &&
+      !grainSet.has(c) &&
       !c.endsWith('_id') &&
+      !c.endsWith('_pk') &&
       !c.endsWith('_at') &&
       !c.endsWith('_date') &&
-      /(amount|price|qty|quantity|total|cost|fee|discount|revenue|count)/i.test(c),
+      /(amount|price|qty|quantity|total|cost|fee|discount|revenue|count|duration)/i.test(c),
   )
   const dt = m.columns.find((c) => c.endsWith('_date') || c.endsWith('_at')) || ''
   fctEventDate.value = dt
@@ -170,6 +187,9 @@ async function handleBulkStaging() {
       materialized: stgMaterialized.value,
       normalize_snake_case: normalizeSnake.value,
       add_pk_tests: addPkTests.value,
+      auto_dedup: autoDedup.value,
+      detect_soft_delete: detectSoftDelete.value,
+      filter_deleted: filterDeleted.value,
     })
     await studio.refreshModels()
     const first = data.created[0]
@@ -187,15 +207,24 @@ async function handleBulkStaging() {
 
 function dimPayload() {
   normalizeModelInput('dim')
+  const joins = dimJoinModel.value
+    ? [
+        {
+          model: dimJoinModel.value,
+          left_col: dimJoinLeft.value,
+          right_col: dimJoinRight.value,
+          attributes: dimJoinAttrs.value,
+          constant_col: dimJoinConstCol.value,
+          constant_value: dimJoinConstVal.value,
+        },
+      ]
+    : []
   return {
     name: dimName.value,
     staging_model: dimStaging.value,
-    business_key: dimBk.value,
-    attributes: dimAttrs.value,
-    join_model: dimJoinModel.value,
-    join_left_col: dimJoinLeft.value,
-    join_right_col: dimJoinRight.value,
-    join_attributes: dimJoinAttrs.value,
+    business_keys: dimAllBks.value,
+    attributes: dimAttrs.value.filter((c) => !dimAllBks.value.includes(c)),
+    joins,
     include_unknown_row: dimUnknownRow.value,
   }
 }
@@ -270,7 +299,7 @@ function factPayload() {
   return {
     name: fctName.value,
     staging_model: fctStaging.value,
-    grain_column: fctGrain.value,
+    grain_columns: fctAllGrains.value,
     measures: fctMeasures.value,
     join_model: fctJoinModel.value,
     join_left_col: fctJoinLeft.value,
@@ -278,6 +307,7 @@ function factPayload() {
     event_date_column: fctEventDate.value,
     event_date_source: fctEventDateSource.value,
     dim_lookups: fctLookups.value,
+    coalesce_unknown_sk: fctCoalesceUnknown.value,
     where_clause: fctWhere.value,
   }
 }
@@ -448,7 +478,21 @@ onMounted(async () => {
           </div>
 
           <details class="advanced-box">
-            <summary>Nâng cao (tên nguồn, kiểu vật lý hóa)</summary>
+            <summary>Nâng cao: Xử lý DB thực tế (Loại trùng, Xóa mềm, Tên nguồn)</summary>
+            <div class="toggle-stack">
+              <label for="stg-opt-dedup" class="toggle-line">
+                <input id="stg-opt-dedup" v-model="autoDedup" name="auto_dedup" type="checkbox" />
+                <span>Tự động loại dòng trùng khóa chính (giữ dòng mới nhất theo cột ngày)</span>
+              </label>
+              <label for="stg-opt-sd" class="toggle-line">
+                <input id="stg-opt-sd" v-model="detectSoftDelete" name="detect_soft_delete" type="checkbox" />
+                <span>Chuẩn hóa cột xóa mềm (<code>deleted_at</code> → <code>is_deleted</code>)</span>
+              </label>
+              <label v-if="detectSoftDelete" for="stg-opt-fdel" class="toggle-line">
+                <input id="stg-opt-fdel" v-model="filterDeleted" name="filter_deleted" type="checkbox" />
+                <span>Lọc bỏ các dòng đã bị xóa mềm khỏi Staging</span>
+              </label>
+            </div>
             <div class="grid-2">
               <div class="field">
                 <label for="stg-source-name">Tên nhóm nguồn (source_name)</label>
@@ -538,7 +582,16 @@ onMounted(async () => {
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Gộp thêm bảng phụ (VD: Products + Categories) &amp; dòng Unknown</summary>
+              <summary>Nâng cao: Khóa ghép (Composite Key), nối bảng phụ / Polymorphic &amp; Unknown (-1)</summary>
+              <div v-if="dimBaseCols.length > 1" class="field">
+                <span class="field-heading">Thêm cột khóa ghép (nếu bảng không có 1 ID duy nhất)</span>
+                <div class="chip-grid">
+                  <label v-for="c in dimBaseCols.filter((x) => x !== dimBk)" :key="`ebk-${c}`" :for="`dim-ebk-${c}`" class="chip-check">
+                    <input :id="`dim-ebk-${c}`" v-model="dimExtraBks" :name="`dim_ebk_${c}`" type="checkbox" :value="c" />
+                    <span>{{ c }}</span>
+                  </label>
+                </div>
+              </div>
               <div class="field">
                 <label for="dim-join-tbl">Nối thêm bảng Staging phụ</label>
                 <select id="dim-join-tbl" v-model="dimJoinModel" name="dim_join_model">
@@ -562,6 +615,19 @@ onMounted(async () => {
                   </select>
                 </div>
               </div>
+              <div v-if="dimJoinModel" class="grid-2">
+                <div class="field">
+                  <label for="dim-jcc">Điều kiện hằng số / Polymorphic (cột)</label>
+                  <select id="dim-jcc" v-model="dimJoinConstCol" name="dim_join_const_col">
+                    <option value="">Không lọc hằng số</option>
+                    <option v-for="c in dimBaseCols" :key="c" :value="c">{{ c }}</option>
+                  </select>
+                </div>
+                <div v-if="dimJoinConstCol" class="field">
+                  <label for="dim-jcv">Giá trị hằng số</label>
+                  <input id="dim-jcv" v-model="dimJoinConstVal" name="dim_join_const_val" type="text" placeholder="VD: User" />
+                </div>
+              </div>
               <div v-if="dimJoinModel && dimJoinCols.length > 0" class="field">
                 <span class="field-heading">Cột lấy thêm từ bảng phụ</span>
                 <div class="chip-grid">
@@ -573,7 +639,7 @@ onMounted(async () => {
               </div>
               <label for="dim-opt-unk" class="toggle-line">
                 <input id="dim-opt-unk" v-model="dimUnknownRow" name="dim_unknown_row" type="checkbox" />
-                <span>Thêm dòng mặc định <code>Unknown (-1)</code></span>
+                <span>Thêm dòng mặc định <code>Unknown (-1)</code> để khớp các dòng Fact mồ côi</span>
               </label>
             </details>
 
@@ -664,16 +730,36 @@ onMounted(async () => {
               </div>
               <div v-if="fctLookups.length > 0" class="lookup-list">
                 <div v-for="(lk, idx) in fctLookups" :key="idx" class="lookup-row">
-                  <span class="badge badge-success">{{ lk.dim_model }}</span>
-                  <span class="muted">{{ lk.fk_source === 'sec' ? 'bảng phụ' : 'bảng chính' }}.<code>{{ lk.fact_fk }}</code> = <code>{{ lk.dim_key }}</code></span>
+                  <div class="row-actions">
+                    <span class="badge badge-success">{{ lk.dim_model }}</span>
+                    <span class="muted">
+                      {{ lk.fk_source === 'sec' ? 'bảng phụ' : 'bảng chính' }}.<code>{{ lk.fact_fk }}</code> = <code>{{ lk.dim_key }}</code>
+                    </span>
+                    <span v-if="lk.constant_col && lk.constant_value" class="badge badge-accent">
+                      Polymorphic: {{ lk.constant_col }} = '{{ lk.constant_value }}'
+                    </span>
+                  </div>
                   <button type="button" class="btn btn-sm btn-danger" @click="removeLookup(idx)">Bỏ</button>
                 </div>
               </div>
-              <p v-else class="muted">Chưa có liên kết Dimension (bấm "Tự gợi ý nối Dim" sau khi tạo Dimension).</p>
+              <p v-else class="muted">Chưa có liên kết Dimension (bấm "Tự gợi ý nối Dim" — hỗ trợ cả bảng Polymorphic).</p>
             </div>
 
             <details class="advanced-box">
-              <summary>Nâng cao: Nối thêm bảng Staging phụ (VD: order_items + orders), cột ngày &amp; lọc WHERE</summary>
+              <summary>Nâng cao: Grain ghép nhiều cột, nối Staging phụ, bảo toàn Orphan (-1) &amp; WHERE</summary>
+              <div v-if="fctBaseCols.length > 1" class="field">
+                <span class="field-heading">Thêm cột Grain ghép (Composite Grain, VD: invoice_code + line_no)</span>
+                <div class="chip-grid">
+                  <label v-for="c in fctBaseCols.filter((x) => x !== fctGrain)" :key="`egr-${c}`" :for="`fct-egr-${c}`" class="chip-check">
+                    <input :id="`fct-egr-${c}`" v-model="fctExtraGrains" :name="`fct_egr_${c}`" type="checkbox" :value="c" />
+                    <span>{{ c }}</span>
+                  </label>
+                </div>
+              </div>
+              <label for="fct-opt-orphan" class="toggle-line" style="margin-bottom: 10px">
+                <input id="fct-opt-orphan" v-model="fctCoalesceUnknown" name="fct_coalesce_unknown" type="checkbox" />
+                <span>Bảo toàn dòng thiếu khóa Dimension (<code>COALESCE(sk, '-1')</code>, không làm rơi giao dịch)</span>
+              </label>
               <div class="field">
                 <label for="fct-join-tbl">Bảng Staging phụ (cung cấp thêm khóa nối / ngày đơn)</label>
                 <select id="fct-join-tbl" v-model="fctJoinModel" name="fct_join_model">
@@ -780,23 +866,27 @@ onMounted(async () => {
             :selected-tables="selectedSourceTables"
             :normalize-snake="normalizeSnake"
             :add-pk-tests="addPkTests"
+            :auto-dedup="autoDedup"
+            :detect-soft-delete="detectSoftDelete"
             :dim-name="dimName"
             :dim-staging="dimStaging"
-            :dim-bk="dimBk"
+            :dim-bks="dimAllBks"
             :dim-attrs="dimAttrs"
             :dim-join-model="dimJoinModel"
             :dim-join-left="dimJoinLeft"
             :dim-join-right="dimJoinRight"
             :dim-join-attrs="dimJoinAttrs"
+            :dim-unknown-row="dimUnknownRow"
             :fct-name="fctName"
             :fct-staging="fctStaging"
-            :fct-grain="fctGrain"
+            :fct-grains="fctAllGrains"
             :fct-measures="fctMeasures"
             :fct-join-model="fctJoinModel"
             :fct-join-left="fctJoinLeft"
             :fct-join-right="fctJoinRight"
             :fct-event-date="fctEventDate"
             :fct-lookups="fctLookups"
+            :fct-coalesce-unknown="fctCoalesceUnknown"
           />
 
           <template v-else>

@@ -15,6 +15,9 @@ from backend.security import to_snake_case, validate_identifier
 
 _NUMERIC_HINTS = ("int", "numeric", "decimal", "float", "double", "real", "money")
 _DATE_HINTS = ("date", "time", "timestamp")
+_SOFT_DELETE_HINTS = ("deleted_at", "is_deleted", "deleted", "isdeleted", "_ab_cdc_deleted_at", "date_deleted")
+_POLY_TYPE_HINTS = ("classname", "class_name", "entity_type", "ref_type", "object_type", "target_type", "record_type")
+_POLY_FK_HINTS = ("classpk", "class_pk", "entity_id", "ref_id", "object_id", "target_id", "record_id")
 
 
 def create_db_engine(cfg: dict[str, Any]) -> Engine:
@@ -63,13 +66,7 @@ def list_tables(engine: Engine, db_type: str, schema: str) -> list[dict[str, Any
                 }
             )
         for name in sorted(views):
-            rows.append(
-                {
-                    "name": name,
-                    "kind": "view",
-                    "row_count": None,
-                }
-            )
+            rows.append({"name": name, "kind": "view", "row_count": None})
     return rows
 
 
@@ -94,32 +91,41 @@ def inspect_table(engine: Engine, db_type: str, schema: str, table: str) -> dict
 
     columns: list[dict[str, Any]] = []
     suggested_date = ""
+    suggested_soft_delete = ""
     numeric_measure_count = 0
     for col in cols_raw:
         cname = str(col["name"])
         ctype = str(col["type"])
         tlow = ctype.lower()
+        clow = cname.lower()
+        snake = to_snake_case(cname)
         is_pk = cname in pk_cols
-        is_num = any(h in tlow for h in _NUMERIC_HINTS) and not is_pk and not cname.lower().endswith("_id")
+        is_soft_del = clow in _SOFT_DELETE_HINTS or snake in _SOFT_DELETE_HINTS
+        is_num = any(h in tlow for h in _NUMERIC_HINTS) and not is_pk and not snake.endswith("_id") and not snake.endswith("_pk")
         is_date = any(h in tlow for h in _DATE_HINTS)
         if is_num:
             numeric_measure_count += 1
-        if is_date and not suggested_date:
+        if is_date and not is_soft_del and not suggested_date:
             suggested_date = cname
+        if is_soft_del and not suggested_soft_delete:
+            suggested_soft_delete = cname
         columns.append(
             {
                 "name": cname,
-                "suggested_name": to_snake_case(cname),
+                "suggested_name": snake,
                 "type": ctype,
                 "nullable": bool(col.get("nullable", True)),
                 "is_pk": is_pk,
                 "is_numeric": is_num,
                 "is_date": is_date,
+                "is_soft_delete": is_soft_del,
             }
         )
 
-    suggested_pk = pk_cols[0] if pk_cols else _guess_pk(columns)
-    role_hint = "fact" if (len(fks) >= 2 or (numeric_measure_count >= 2 and bool(suggested_date))) else "dimension"
+    suggested_pks = pk_cols if pk_cols else _guess_pks(table, columns)
+    suggested_pk = suggested_pks[0] if suggested_pks else ""
+    poly_candidates = _discover_polymorphic_pairs(engine, db_type, schema, table, columns)
+    role_hint = "fact" if (len(fks) >= 2 or bool(poly_candidates) or (numeric_measure_count >= 2 and bool(suggested_date))) else "dimension"
 
     return {
         "schema": schema,
@@ -128,9 +134,54 @@ def inspect_table(engine: Engine, db_type: str, schema: str, table: str) -> dict
         "primary_keys": pk_cols,
         "foreign_keys": fks,
         "suggested_pk": suggested_pk,
+        "suggested_pks": suggested_pks,
         "suggested_date": suggested_date,
+        "suggested_soft_delete": suggested_soft_delete,
+        "polymorphic_candidates": poly_candidates,
         "role_hint": role_hint,
     }
+
+
+def _discover_polymorphic_pairs(
+    engine: Engine,
+    db_type: str,
+    schema: str,
+    table: str,
+    columns: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Detect polymorphic (type_col, fk_col) pairs such as className + classPK and sample distinct values."""
+    type_cols = [c for c in columns if c["name"].lower() in _POLY_TYPE_HINTS or c["suggested_name"] in _POLY_TYPE_HINTS]
+    fk_cols = [c for c in columns if c["name"].lower() in _POLY_FK_HINTS or c["suggested_name"] in _POLY_FK_HINTS]
+    if not type_cols or not fk_cols:
+        return []
+
+    q_sch = quote_ident(schema, db_type)
+    q_tbl = quote_ident(table, db_type)
+    results: list[dict[str, Any]] = []
+    with engine.connect() as conn:
+        for tc in type_cols:
+            q_tc = quote_ident(tc["name"], db_type)
+            try:
+                rows = conn.execute(
+                    text(
+                        f"SELECT DISTINCT {q_tc} FROM {q_sch}.{q_tbl} "
+                        f"WHERE {q_tc} IS NOT NULL ORDER BY {q_tc} LIMIT 20"
+                    )
+                ).fetchall()
+                vals = [str(r[0]) for r in rows if r[0] is not None]
+            except Exception:
+                vals = []
+            for fc in fk_cols:
+                results.append(
+                    {
+                        "type_column": tc["name"],
+                        "type_column_snake": tc["suggested_name"],
+                        "fk_column": fc["name"],
+                        "fk_column_snake": fc["suggested_name"],
+                        "distinct_values": vals,
+                    }
+                )
+    return results
 
 
 def preview_table(
@@ -151,12 +202,7 @@ def preview_table(
         col_names = list(res.keys())
         rows = [[_serialize_cell(v) for v in row] for row in res.fetchall()]
         total = _safe_row_count(conn, db_type, schema, table)
-    return {
-        "columns": col_names,
-        "rows": rows,
-        "row_count": total,
-        "preview_limit": safe_limit,
-    }
+    return {"columns": col_names, "rows": rows, "row_count": total, "preview_limit": safe_limit}
 
 
 def _safe_row_count(conn: Any, db_type: str, schema: str, table: str) -> int | None:
@@ -169,12 +215,22 @@ def _safe_row_count(conn: Any, db_type: str, schema: str, table: str) -> int | N
         return None
 
 
-def _guess_pk(columns: list[dict[str, Any]]) -> str:
+def _guess_pks(table: str, columns: list[dict[str, Any]]) -> list[str]:
+    if not columns:
+        return []
+    tsing = to_snake_case(table).rstrip("s")
+    last_word = tsing.split("_")[-1]
     for c in columns:
-        low = c["name"].lower()
-        if low == "id" or low.endswith("_id"):
-            return c["name"]
-    return columns[0]["name"] if columns else ""
+        sn = c["suggested_name"]
+        if sn in ("id", f"{tsing}_id", f"{last_word}_id"):
+            return [c["name"]]
+    if len(columns) >= 2:
+        c0, c1 = columns[0]["suggested_name"], columns[1]["suggested_name"]
+        if c0.endswith(("_code", "_id", "_no")) and c1.endswith(("_no", "_seq", "_line", "_item")):
+            return [columns[0]["name"], columns[1]["name"]]
+    if columns[0]["suggested_name"].endswith("_id"):
+        return [columns[0]["name"]]
+    return [columns[0]["name"]]
 
 
 def _serialize_cell(val: Any) -> Any:
