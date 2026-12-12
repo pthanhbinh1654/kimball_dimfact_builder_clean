@@ -121,7 +121,7 @@ function persistPositions() {
 
 function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value
-  nextTick(() => setTimeout(() => fitView({ duration: 260, padding: 0.14 }), 50))
+  nextTick(() => setTimeout(() => fitView({ duration: 260, padding: 0.24, maxZoom: 1.35 }), 50))
 }
 
 function switchPreset(preset: LayoutPreset) {
@@ -246,7 +246,7 @@ function rebuildGraph(runFit = false) {
   })
 
   if (runFit) {
-    nextTick(() => setTimeout(() => fitView({ duration: 260, padding: 0.14 }), 40))
+    nextTick(() => setTimeout(() => fitView({ duration: 260, padding: 0.24, maxZoom: 1.35 }), 40))
   }
 }
 
@@ -401,7 +401,7 @@ onUnmounted(() => {
           <input v-model="snapToGrid" type="checkbox" />
           <span>Bám lưới</span>
         </label>
-        <button type="button" class="btn btn-sm" @click="fitView({ duration: 250, padding: 0.14 })">
+        <button type="button" class="btn btn-sm" @click="fitView({ duration: 250, padding: 0.24, maxZoom: 1.35 })">
           ⊡ Vừa khung
         </button>
         <button
@@ -455,8 +455,8 @@ onUnmounted(() => {
 .pbtn:hover { color: var(--text); }
 .pbtn.active { background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .right-tools, .layer-checks, .behavior-opts { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.tool-select, .tool-search { padding: 5px 9px; font-size: 12.5px; }
-.tool-search { min-width: 180px; }
+.tool-select, .tool-search { padding: 5px 9px; font-size: 12.5px; width: auto; }
+.tool-search { width: 195px; min-width: 170px; }
 .canvas-subbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px dashed var(--border); }
 .chip-opt { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; cursor: pointer; }
 .chip-opt.activeOpt { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
