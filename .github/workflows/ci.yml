@@ -19,7 +19,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Run unit, security, SQLGlot & file-budget tests
-        run: pytest tests_v2/test_v2_unit_security.py -v
+        run: python -m pytest tests_v2/test_v2_unit_security.py -v
 
   frontend-build:
     runs-on: ubuntu-latest
