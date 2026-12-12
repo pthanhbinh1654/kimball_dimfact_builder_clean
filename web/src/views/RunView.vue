@@ -93,7 +93,9 @@ async function handlePreview(schema: string, table: string) {
 }
 
 onMounted(async () => {
-  await studio.refreshModels().catch(() => {})
+  await studio.refreshModels().catch((err) => {
+    console.debug('RunView initial model refresh skipped:', err)
+  })
   try {
     const { data } = await runsApi.latest()
     if (data.run) {
@@ -102,8 +104,8 @@ onMounted(async () => {
         startPolling(data.run.run_id)
       }
     }
-  } catch {
-    // No previous run yet.
+  } catch (err) {
+    console.debug('No previous run loaded:', err)
   }
 })
 

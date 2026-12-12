@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,8 @@ from sqlglot import exp
 import yaml
 
 from backend.adapters.dialects import get_dialect
+
+logger = logging.getLogger(__name__)
 
 _CONFIG_RE = re.compile(r"\{\{-?\s*config\s*\(.*?\)\s*-?\}\}", re.DOTALL)
 _SNAPSHOT_TAG_RE = re.compile(r"\{%-?\s*(?:snapshot\s+\w+|endsnapshot)\s*-?%\}", re.DOTALL)
@@ -132,8 +135,8 @@ def extract_lineage(project_dir: Path, db_type: str = "postgres") -> dict[str, A
                         "layer": "source",
                         "columns": [],
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to parse _sources.yml for lineage: %s", exc)
 
     # 2. Scan all SQL models and SCD2 snapshots
     scan_dirs: list[tuple[str, Path]] = [

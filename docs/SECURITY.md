@@ -1,4 +1,4 @@
-# Security Model, Precision Guards & Known Limits (`v1.5.0`)
+# Security Model, Precision Guards & Known Limits (`v1.6.0`)
 
 [← Back to README](../README.md) · [⚙️ Setup](SETUP.md) · [🧭 User Guide](USER_GUIDE.md) · [🏛 Architecture](ARCHITECTURE.md)
 
@@ -27,14 +27,14 @@ Dimfact Studio is designed as a **local developer studio**, not a public multi-t
 
 ---
 
-## 3. Known Limitations & Planned Roadmap (`v1.6+`)
+## 3. Known Limitations & Planned Roadmap (`v1.7+`)
 
-Verified honestly against the 17-table `enterprise_bench` benchmark (`12/15` patterns handled natively via UI + `1/15` via manual SQL editor):
+Verified honestly against the 17-table `enterprise_bench` benchmark (**`15/15`** patterns supported natively via UI on both PostgreSQL 15 and MySQL 8):
 
-| Item | Current Status in `v1.5.0` | Planned Target |
+| Item | Current Status in `v1.6.0` | Planned Target |
 |---|---|---|
-| **SCD Type 2 History** | Dimensions currently materialize as SCD Type 1 (`table`). | `v1.6` — Native `dbt snapshot` toggle |
-| **Incremental Facts (Late-Arriving)** | Facts materialize as full `table` (safe against late rows, heavier on multi-million-row tables). | `v1.6` — Safe `updated_at` watermark incremental mode |
-| **Multi-Source `UNION ALL` UI** | Supported via **Direct Manual SQL Editor** (with automatic stale YAML test pruning). | `v1.6` — Visual column-mapping `UNION ALL` builder |
+| **SCD Type 2 History** | Supported natively (`dbt snapshot` + `DAG Executor` SCD2 + anti-fan-out Fact joins). | Shipped in `v1.6.0` |
+| **Incremental Facts (Late-Arriving)** | Supported natively (`updated_at` watermark `is_incremental()` + unique-key upsert). | Shipped in `v1.6.0` |
+| **Multi-Source `UNION ALL` UI** | Supported natively via Visual `UNION ALL` Builder + Direct Manual SQL Editor. | Shipped in `v1.6.0` |
 | **SQL Server & DuckDB / CSV-Parquet** | PostgreSQL 15 & MySQL 8 supported. | `v1.7` — `mssql` + local DuckDB file analytics + ZIP export |
 | **Authentication / Multi-User** | Localhost single-user only (do **not** expose directly to the public internet without a reverse proxy + auth). | Out of scope for local studio |

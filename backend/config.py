@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import threading
@@ -14,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from backend.security import to_snake_case
 
+logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -129,8 +131,8 @@ class AppState:
             if self._engine is not None:
                 try:
                     self._engine.dispose()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignoring engine dispose error on switch: %s", exc)
             self._engine = engine
             self._connection = dict(config)
 
@@ -139,8 +141,8 @@ class AppState:
             if self._engine is not None:
                 try:
                     self._engine.dispose()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Ignoring engine dispose error on clear: %s", exc)
             self._engine = None
             self._connection = None
 

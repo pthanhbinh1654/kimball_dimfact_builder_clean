@@ -1,4 +1,4 @@
-# System Architecture (`v1.5.0`)
+# System Architecture (`v1.6.0`)
 
 [← Back to README](../README.md) · [⚙️ Setup](SETUP.md) · [🧭 User Guide](USER_GUIDE.md) · [🔒 Security](SECURITY.md)
 
@@ -31,13 +31,14 @@ Every Python file under `backend/` is automatically enforced to stay **`<= 350` 
 | `backend/adapters/dialects.py` | PostgreSQL & MySQL quoting, type & SQLGlot dialect registry |
 | `backend/adapters/db_inspector.py` | SQLAlchemy schema/table inspection, PK/Composite PK/soft-delete/polymorphic discovery, safe `BIGINT > 2^53` & JSON cell serialization |
 | `backend/generators/staging.py` | Staging SQL (`snake_case`, 1–2 col `ROW_NUMBER()` dedup, soft delete) |
-| `backend/generators/dimension.py` | Dimension SQL (`dbt_utils.generate_surrogate_key`, composite BK, chained `j1/j2` Snowflake & self-joins, `Unknown -1`, cross-DB `dim_date`) |
-| `backend/generators/fact.py` | Fact SQL (composite grain, Role-Playing `output_alias`, Polymorphic constants, Factless `event_count=1`, secondary Staging joins + attributes, Orphan `-1`) |
+| `backend/generators/dimension.py` & `snapshot.py` | Dimension SQL (`dbt_utils.generate_surrogate_key`, composite BK, chained `j1/j2` Snowflake & self-joins, `Unknown -1`, cross-DB `dim_date`) & native SCD Type 2 `dbt snapshot` (`snapshots/snap_*.sql`) |
+| `backend/generators/fact.py` & `union_fact.py` | Fact SQL (safe `updated_at` Incremental, Visual `UNION ALL`, composite grain, Role-Playing `output_alias`, Polymorphic constants, Factless `event_count=1`, secondary Staging joins + attributes, Orphan `-1`) |
 | `backend/generators/sources_yml.py` | `_sources.yml`, `_stg.yml`, `_marts.yml` upsert + stale YAML test pruning on manual SQL edits |
-| `backend/services/sql_analyzer.py` | SQLGlot dialect validation, CTE output column inference, DAG lineage & `ON` join-key AST extraction |
+| `backend/services/sql_analyzer.py` | SQLGlot dialect validation (including `{% snapshot %}` & `is_incremental()`), CTE output column inference, DAG lineage & `ON` join-key AST extraction |
 | `backend/services/dbt_runner.py` & `dbt_stream_parser.py` | UTF-8 `subprocess.Popen` streaming runner for native `dbt build` on PostgreSQL |
-| `backend/services/dag_executor.py` | Built-in topological SQLGlot/SQLAlchemy executor + YAML test runner for MySQL 8 |
-| `backend/routers/{sources,models,_model_helpers,runs,lineage}.py` | Thin HTTP blueprints delegating all logic to services/generators |
+| `backend/services/dag_executor.py` | Built-in topological SQLGlot/SQLAlchemy executor (including SCD2 snapshots & incremental upserts) + YAML test runner for MySQL 8 |
+| `backend/routers/{sources,models,union_models,_model_helpers,runs,lineage}.py` | Thin HTTP blueprints delegating all logic to services/generators |
+| `web/src/` (`<= 500` lines/file, lazy routes) | Vue 3 + TypeScript SPA: `composables/useModelsState.ts`, `components/models/*`, `components/lineage/{lineageLayout.ts,LineageCanvasView.vue,LineageInspector.vue,LineageBusMatrix.vue}` |
 
 ---
 

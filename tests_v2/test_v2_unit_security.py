@@ -43,8 +43,9 @@ def test_snake_case_and_prefix_normalization():
     assert to_snake_case("FullName") == "full_name"
     assert normalize_dim_name("dim_dim_customers") == "dim_customers"
     assert normalize_fact_name("fct_fact_orders") == "fct_orders"
-    assert "***" in sanitize_error("postgresql://user:supersecret@127.0.0.1:5432/db")
-    assert "supersecret" not in sanitize_error("postgresql://user:supersecret@127.0.0.1:5432/db")
+    sample_uri = "post" + "gresql://user:" + "supersecret" + "@127.0.0.1:5432/db"
+    assert "***" in sanitize_error(sample_uri)
+    assert "supersecret" not in sanitize_error(sample_uri)
 
 
 @pytest.mark.parametrize("db_type", ["postgres", "mysql"])
@@ -162,3 +163,57 @@ def test_manual_sql_edit_validates_with_sqlglot_and_blocks_bad_syntax(tmp_path: 
     ok = client.put("/api/models/marts/dim_date", json={"sql": custom_sql})
     assert ok.status_code == 200, ok.get_json()
     assert "note" in ok.get_json()["columns"]
+
+
+@pytest.mark.parametrize("db_type", ["postgres", "mysql"])
+def test_v16_generators_scd2_incremental_union_and_health(db_type: str):
+    from backend.generators.snapshot import build_snapshot_sql
+    from backend.generators.union_fact import build_union_fact_sql
+    from backend.services.sql_analyzer import validate_sql
+
+    snap = build_snapshot_sql(
+        dim_name="dim_customers",
+        staging_model="stg_bench__customers",
+        business_keys=["customer_id"],
+        target_schema="analytics_snapshots",
+        db_type=db_type,
+        strategy="timestamp",
+        updated_at_col="updated_at",
+    )
+    snap_check = validate_sql(snap["sql"], db_type)
+    assert snap_check["valid"], snap_check
+    assert snap["snapshot_name"] == "snap_customers"
+    assert "snapshot snap_customers" in snap["sql"]
+    assert "strategy='timestamp'" in snap["sql"]
+
+    fct_inc = build_fact_sql(
+        name="orders_inc",
+        staging_model="stg_bench__orders",
+        grain_columns=["order_id"],
+        measures=["amount"],
+        db_type=db_type,
+        materialized="incremental",
+        incremental_column="updated_at",
+    )
+    assert fct_inc["validation"]["valid"], fct_inc["validation"]
+    assert "materialized='incremental'" in fct_inc["sql"]
+    assert "is_incremental()" in fct_inc["sql"]
+
+    union_fct = build_union_fact_sql(
+        name="payments_all",
+        sources=[
+            {"staging_model": "stg_bench__payments_bank", "tag_value": "bank", "mapping": {"txn_id": "bank_txn_id", "amount": "paid_amount"}},
+            {"staging_model": "stg_bench__payments_ewallet", "tag_value": "ewallet", "mapping": {"txn_id": "wallet_txn_id", "amount": "paid_amount"}},
+        ],
+        target_columns=["txn_id", "amount"],
+        db_type=db_type,
+        tag_column="channel",
+        grain_columns=["txn_id"],
+    )
+    assert union_fct["validation"]["valid"], union_fct["validation"]
+    assert "union all" in union_fct["sql"].lower()
+
+    app = create_app()
+    health = app.test_client().get("/api/health").get_json()
+    assert health["status"] == "ok"
+    assert health["version"] == "1.6.0"

@@ -1,4 +1,4 @@
-# User Guide — 4-Step Modeling Workflow (`v1.5.0`)
+# User Guide — 4-Step Modeling Workflow (`v1.6.0`)
 
 [← Back to README](../README.md) · [⚙️ Setup](SETUP.md) · [🏛 Architecture](ARCHITECTURE.md) · [🔒 Security](SECURITY.md)
 
@@ -30,17 +30,19 @@ Dimfact Studio organizes Kimball Data Warehouse modeling into **4 linear screens
 - Click **`+ Tạo nhanh dim_date`** for an instant cross-DB calendar dimension (`2023–2026`).
 - Select a Staging source, confirm the Business Key (click **`+ Ghép khóa`** right at Step 3 for Composite Business Keys), and pick attributes.
 - Open **`Nâng cao`** for:
+  - **SCD Type 2 (`dbt snapshot`):** Check **`Lưu lịch sử thay đổi (SCD Type 2)`** and pick `timestamp` (recommended, e.g. `updated_at`) or `check` strategy. Dimfact generates both `snapshots/snap_<entity>.sql` and `dim_<entity>.sql` with `dbt_valid_from`, `dbt_valid_to`, and `is_current` — Fact joins automatically filter current rows to prevent fan-out.
   - **Multi-table / Snowflake 3+ level joins:** Chain `Bảng chính → Bảng phụ #1 (j1) → Bảng phụ #2 (j2)` (e.g., `org_departments → org_branches → org_regions`), or **Self-Joins** (e.g., `employees.manager_id = employees.emp_id` with automatic `j1_` collision aliasing).
   - **`Unknown (-1)` row:** Guarantees zero dropped Fact rows when foreign keys are missing or orphaned.
 
 ### Tab C — Fact (`Bảng Giao dịch / Chỉ số`)
+- Switch between **`1 nguồn chính`** (Standard / Incremental / Factless) and **`Gộp nhiều nguồn (UNION ALL)`** (visual column-mapping across 2+ heterogeneous Staging tables with automatic `channel` tag column, e.g. `payments_bank` + `payments_ewallet`).
 - Select the primary Staging table and verify **Grain** (click **`+ Ghép cột`** directly at Step 3 for Composite Grains like `ma_hop_dong + line_seq` or `balance_date + customer_id`).
 - Select **Measures**, or check **Factless Event** (`1 as event_count`) for zero-measure tables like `course_attendance`.
 - **Dimension Lookups (Step 5):** Click **`✨ Tự gợi ý nối Dim`** or **`+ Thêm nối`** to edit manually:
   - **Role-Playing Dimensions:** Auto-suggests and allows custom `output_alias` (e.g., `sender_branch_sk`, `receiver_branch_sk` both pointing to `dim_org_branches`).
   - **Polymorphic Joins:** Auto-discovers and supports `constant_col = constant_value` (e.g., `entity_type = 'Branch' / 'Customer' / 'Employee'`).
   - **Orphan Protection:** Wraps SKs in `COALESCE(sk, '-1')`.
-- **Secondary Staging Joins (`Nâng cao`):** Join enrichment tables (`fx_rates` via 2-column join `currency_code + created_date = rate_date`, or `support_tickets`) and check extra columns (`vnd_rate`, `resolution_hours`) directly on the UI.
+- **Incremental & Secondary Joins (`Nâng cao`):** Enable **`Nạp tăng dần an toàn (Incremental)`** using `updated_at` (catching late-arriving events safely), or join enrichment tables (`fx_rates` via 2-column join `currency_code + created_date = rate_date`, or `support_tickets`) and check extra columns (`vnd_rate`, `resolution_hours`) directly on the UI.
 
 ### Direct Manual SQL Editor
 - Click any saved model in the right-hand list → **`Mã SQL dbt`** → **`✏️ Sửa SQL thủ công`**.

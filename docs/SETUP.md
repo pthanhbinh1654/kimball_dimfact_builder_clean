@@ -1,4 +1,4 @@
-# Setup & Installation Guide (`v1.5.0`)
+# Setup & Installation Guide (`v1.6.0`)
 
 [← Back to README](../README.md) · [🧭 User Guide](USER_GUIDE.md) · [🏛 Architecture](ARCHITECTURE.md) · [🔒 Security](SECURITY.md)
 

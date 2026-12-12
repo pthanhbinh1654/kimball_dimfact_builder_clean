@@ -4,6 +4,23 @@ All notable changes to **Dimfact Studio** are documented in this file.
 
 ---
 
+## [v1.6.0] — 2026-12-12
+
+Completes **15/15** `enterprise_bench` patterns across PostgreSQL 15 (`dbt Core`) and MySQL 8 (`DAG Executor`), hardens frontend/backend modularity under `socratic-agent-kit v2.1.1`, and adds route-level code splitting plus GitHub Actions CI.
+
+### Enterprise Modeling (`15/15 enterprise_bench`)
+- **Native SCD Type 2 (`dbt snapshot` + Anti-Fan-Out):** Added `backend/generators/snapshot.py` and Dimension SCD Type 2 UI (`timestamp` / `check` strategy) emitting standard `snapshots/snap_*.sql`, tracking `dbt_valid_from` / `dbt_valid_to` / `is_current` across Wave 1 → Wave 2 on both PostgreSQL 15 (`dbt build`) and MySQL 8 (`DAG Executor`), with automatic current-version filtering on Fact joins to prevent fan-out row duplication.
+- **Safe Incremental Facts (`updated_at` watermark):** Added `materialized='incremental'` + `unique_key` + `{% if is_incremental() %}` watermark filtering on `updated_at` (catching late-arriving transactions safely without full table rebuilds).
+- **Visual Multi-Source `UNION ALL` Builder:** Added `backend/generators/union_fact.py`, `backend/routers/union_models.py`, and `UnionFactBuilder.vue` to map 2+ heterogeneous Staging tables (`payments_bank` + `payments_ewallet`) with column alignment, source channel tagging (`channel`), grain selection, and Dimension lookups directly in the UI.
+
+### Modularity, Performance & Quality Hardening (`socratic-agent-kit v2.1.1` Audit)
+- **Eliminated all Frontend God-files (`<= 500` lines/file):** Decomposed `ModelsView.vue` (1,416L → 102L shell + `useModelsState.ts` + 4 focused tab/panel components), `LineageCanvasView.vue` (860L → 338L + `lineageLayout.ts`), and `LineageView.vue` (571L → 239L + `LineageInspector.vue`).
+- **92.8% smaller initial JS bundle:** Switched `web/src/router.ts` to route-level lazy loading (`517.57 kB` monolith chunk → `37.21 kB` initial entry chunk; `@xyflow/vue` + `dagre` loaded only on `/lineage`; `0` Vite chunk warnings).
+- **Zero swallowed exceptions & clean manifest hygiene:** Replaced all 6 empty `except: pass` / `catch {}` blocks with structured debug/warning logging, removed duplicate `"version"` key in `web/package.json`, aligned version to `1.6.0` in `/api/health`, and added GitHub Actions CI (`.github/workflows/ci.yml`).
+- **Verification:** `11/11` unit/security/SQLGlot/v1.6 generator tests PASS (no DB required) + `17/17` Wave 1 → Wave 2 Dual-DB E2E verified on PG15 & MySQL8; `vue-tsc -b && vite build` `0` errors; `socratic-agent-kit v2.1.1` `pre-push` `0 FAIL, 0 WARN`.
+
+---
+
 ## [v1.5.0] — 2026-12-09
 
 Complete modular rebuild from the legacy V1 monolith into a clean, Dual-DB **Visual dbt Studio** tested against PostgreSQL 15, MySQL 8, and the 17-table `enterprise_bench` real-world schema benchmark.
